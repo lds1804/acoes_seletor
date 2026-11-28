@@ -249,7 +249,8 @@ class CvmClient(
                 val months = CvmPeriod.monthsBetween(row.start, row.end) ?: -1
                 row.start to months
             }
-            for (((start, months), group) in bySpan) {
+            for ((spanKey, group) in bySpan) {
+                val (start, months) = spanKey
                 val value = resolvePeriodIncome(group) ?: continue
                 when {
                     months in 2..4 -> {

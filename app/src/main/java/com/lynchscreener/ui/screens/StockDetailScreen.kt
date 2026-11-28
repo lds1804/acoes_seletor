@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,9 +31,9 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,11 +58,13 @@ import com.lynchscreener.ui.components.ComparisonBar
 import com.lynchscreener.ui.components.IndicatorLabel
 import com.lynchscreener.ui.components.LynchScoreRing
 import com.lynchscreener.ui.components.MiniSeal
+import com.lynchscreener.ui.components.SmoothProgressBar
 import com.lynchscreener.ui.components.sectorIcon
 import com.lynchscreener.ui.detail.DetailUiState
 import com.lynchscreener.ui.detail.DetailViewModel
 import com.lynchscreener.ui.format.Formatters
 import com.lynchscreener.ui.theme.LocalLynchColors
+import com.lynchscreener.ui.theme.categoryColor
 import com.lynchscreener.ui.theme.scoreColor
 import com.lynchscreener.ui.theme.scoreLabel
 import kotlin.math.roundToInt
@@ -135,8 +138,9 @@ fun StockDetailScreen(viewModel: DetailViewModel, onBack: () -> Unit) {
         val isFinancial = LynchScoringEngine.isFinancialSector(company.sector, company.subsector)
 
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { HeroCard(company, market, state) }
             item { ScoreBreakdownCard(state.components, isFinancial) }
@@ -202,7 +206,10 @@ private fun HeroCard(company: RankedCompany, market: Market, state: DetailUiStat
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         SectorBadge(company.sector ?: "Outros", withSectorIcon = true)
-                        SectorBadge(company.lynchCategory, withSectorIcon = false)
+                        MiniSeal(
+                            text = company.lynchCategory,
+                            color = categoryColor(company.lynchCategory, colors),
+                        )
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
@@ -211,7 +218,7 @@ private fun HeroCard(company: RankedCompany, market: Market, state: DetailUiStat
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         "#${state.overallRank ?: "—"} no ${if (market == Market.BR) "Brasil" else "S&P 500"} · #${state.sectorRank ?: "—"} no setor",
                         style = MaterialTheme.typography.bodySmall,
@@ -220,7 +227,7 @@ private fun HeroCard(company: RankedCompany, market: Market, state: DetailUiStat
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    LynchScoreRing(score = company.lynchScore, size = 88.dp, strokeWidth = 8.dp)
+                    LynchScoreRing(score = company.lynchScore, size = 86.dp, strokeWidth = 7.dp, animate = true)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         scoreLabel(company.lynchScore),
@@ -323,15 +330,11 @@ private fun ScoreBreakdownCard(components: List<ScoreComponent>, isFinancial: Bo
                     }
                     if (!isDisqualified && !isPenalty && component.maxPoints > 0) {
                         Spacer(Modifier.height(6.dp))
-                        val animated by animateFloatAsState(
-                            targetValue = (component.points / component.maxPoints).toFloat().coerceIn(0f, 1f),
-                            label = "componentBar",
-                        )
-                        LinearProgressIndicator(
-                            progress = { animated },
+                        SmoothProgressBar(
+                            progress = (component.points / component.maxPoints).toFloat(),
                             color = colors.accentPrimary,
                             trackColor = colors.surfaceElevated,
-                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            height = 6.dp,
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -343,6 +346,8 @@ private fun ScoreBreakdownCard(components: List<ScoreComponent>, isFinancial: Bo
                 }
             }
 
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(color = colors.borderSubtle)
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -522,6 +527,11 @@ private fun FundamentalsGrid(company: RankedCompany, market: Market) {
                 "CAGR do lucro",
                 Formatters.percent(company.earningsCagr5y),
                 if (company.earningsConsistent == false) colors.negative else null,
+            ),
+            Triple(
+                "PEGY",
+                Formatters.ratio(company.pegy),
+                if (company.pegy != null && company.pegy < 1.0) colors.positive else null,
             ),
             Triple("Liquidez diária", Formatters.compact(company.liquidity, market), null),
         )

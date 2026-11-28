@@ -14,8 +14,8 @@ android {
         applicationId = "com.lynchscreener"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val secContact = (project.findProperty("sec.contact") as? String)
@@ -24,17 +24,6 @@ android {
         buildConfigField("String", "SEC_USER_AGENT", "\"LynchScreenerApp/1.0 ($secContact)\"")
         vectorDrawables {
             useSupportLibrary = true
-        }
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
         }
     }
 
@@ -52,6 +41,20 @@ android {
         }
     }
 
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // Sign with the same stable local keystore so `adb install -r` upgrades
+            // seamlessly over previous builds while delivering full R8 + Compose speed.
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -64,6 +67,10 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    composeCompiler {
+        stabilityConfigurationFile = layout.projectDirectory.file("compose_stability.conf")
     }
 
     packaging {

@@ -68,9 +68,9 @@ fun SearchField(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(42.dp)
                     .clip(shape)
-                    .background(colors.surfaceElevated)
+                    .background(colors.surfaceCard)
                     .border(1.dp, colors.borderSubtle, shape)
                     .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,

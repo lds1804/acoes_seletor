@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -74,7 +76,10 @@ class RankingViewModel(
     private val sortBy = MutableStateFlow(SortBy.SCORE)
     private val filters = MutableStateFlow(RankingFilters())
 
-    private val companies = market.flatMapLatest { repository.observeRanked(it) }
+    private val companies = market
+        .flatMapLatest { repository.observeRanked(it) }
+        .distinctUntilChanged()
+        .conflate()
 
     /** Live background sync status (running / enqueued tasks). */
     val syncStatus: StateFlow<SyncStatus> =

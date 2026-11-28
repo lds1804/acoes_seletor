@@ -1,12 +1,7 @@
 package com.lynchscreener.ui.screens
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,13 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -73,6 +69,7 @@ import com.lynchscreener.domain.model.LynchCategory
 import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RankingItem
 import com.lynchscreener.domain.model.SectorStats
+import com.lynchscreener.ui.components.LynchFilterPill
 import com.lynchscreener.ui.components.PulsingDot
 import com.lynchscreener.ui.components.SearchField
 import com.lynchscreener.ui.components.SegmentedPill
@@ -104,8 +101,6 @@ fun RankingScreen(
     var pullRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(pullRefreshing, syncStatus.isSyncing) {
         if (pullRefreshing) {
-            // Give WorkManager a brief moment to start, then release as soon as
-            // the active run finishes (or if constraints keep it queued).
             delay(1_200)
             if (!syncStatus.isSyncing) {
                 pullRefreshing = false
@@ -116,8 +111,10 @@ fun RankingScreen(
     var showFilters by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var selectedSector by remember(state.market) { mutableStateOf<String?>(null) }
-    val displayItems = if (selectedSector == null) state.items
-    else state.items.filter { (it.company.sector ?: Ranking.OUTROS) == selectedSector }
+    val displayItems = remember(state.items, selectedSector) {
+        if (selectedSector == null) state.items
+        else state.items.filter { (it.company.sector ?: Ranking.OUTROS) == selectedSector }
+    }
 
     val clipboard = LocalClipboardManager.current
     val activeFilterLabel = buildString {
@@ -160,30 +157,44 @@ fun RankingScreen(
             .background(colors.background)
             .statusBarsPadding(),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp)) {
+        // Compact 2-row header (reclaims ~100dp of screen space)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Lynch Screener",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.weight(1f))
-                PulsingDot(
-                    color = if (syncStatus.isSyncing) colors.accentPrimary else colors.borderSubtle,
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Lynch Screener",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (syncStatus.isSyncing) {
+                            Spacer(Modifier.width(8.dp))
+                            PulsingDot(
+                                color = colors.accentPrimary,
+                                size = 7.dp,
+                                active = true,
+                            )
+                        }
+                    }
+                    val sortSuffix = if (state.sortBy != SortBy.SCORE) " · ${state.sortBy.label}" else ""
+                    Text(
+                        text = "${displayItems.size} ativos$sortSuffix",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                    )
+                }
+
+                SegmentedPill(
+                    options = listOf("B3", "S&P 500"),
+                    selectedIndex = if (state.market == Market.BR) 0 else 1,
+                    onSelect = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.setMarket(if (it == 0) Market.BR else Market.US)
+                    },
+                    modifier = Modifier.width(156.dp).height(36.dp),
                 )
             }
-            Spacer(Modifier.height(12.dp))
-
-            SegmentedPill(
-                options = listOf("Brasil · B3", "EUA · S&P 500"),
-                selectedIndex = if (state.market == Market.BR) 0 else 1,
-                onSelect = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.setMarket(if (it == 0) Market.BR else Market.US)
-                },
-                modifier = Modifier.fillMaxWidth().height(44.dp),
-            )
 
             Spacer(Modifier.height(10.dp))
 
@@ -196,11 +207,13 @@ fun RankingScreen(
                 Spacer(Modifier.width(8.dp))
 
                 Box {
+                    val btnShape = RoundedCornerShape(12.dp)
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
-                            .background(colors.surfaceElevated, RoundedCornerShape(12.dp))
+                            .size(42.dp)
+                            .clip(btnShape)
+                            .background(colors.surfaceCard)
+                            .border(1.dp, colors.borderSubtle, btnShape)
                             .combinedClickable(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -216,8 +229,8 @@ fun RankingScreen(
                         Icon(
                             Icons.Rounded.ContentCopy,
                             contentDescription = "Copiar ranking em Markdown",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(20.dp),
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     DropdownMenu(
@@ -250,47 +263,51 @@ fun RankingScreen(
 
                 Spacer(Modifier.width(8.dp))
                 Box {
+                    val btnShape = RoundedCornerShape(12.dp)
                     IconButton(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showFilters = true
                         },
                         modifier = Modifier
-                            .size(44.dp)
-                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
-                            .background(colors.surfaceElevated, RoundedCornerShape(12.dp)),
+                            .size(42.dp)
+                            .clip(btnShape)
+                            .background(
+                                if (state.filters.hasActiveFilters) colors.accentPrimary.copy(alpha = 0.14f)
+                                else colors.surfaceCard,
+                            )
+                            .border(
+                                1.dp,
+                                if (state.filters.hasActiveFilters) colors.accentPrimary.copy(alpha = 0.6f)
+                                else colors.borderSubtle,
+                                btnShape,
+                            ),
                     ) {
-                        Icon(Icons.Rounded.Tune, "Filtros e ordenação", tint = colors.textPrimary)
-                    }
-                    if (state.filters.hasActiveFilters) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .size(8.dp)
-                                .background(colors.accentPrimary, RoundedCornerShape(4.dp)),
+                        Icon(
+                            Icons.Rounded.Tune,
+                            "Filtros e ordenação",
+                            tint = if (state.filters.hasActiveFilters) colors.accentPrimary else colors.textSecondary,
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
-
-            SegmentedPill(
-                options = listOf("Ranking geral", "Por setor"),
-                selectedIndex = if (state.viewMode == ViewMode.GENERAL) 0 else 1,
-                onSelect = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.setViewMode(if (it == 0) ViewMode.GENERAL else ViewMode.BY_SECTOR)
-                },
-                modifier = Modifier.fillMaxWidth().height(40.dp),
-            )
         }
 
-        Spacer(Modifier.height(10.dp))
+        // Row 3: Unified ViewMode + Sector strip
+        SectorAndModeStrip(
+            state = state,
+            selectedSector = selectedSector,
+            onToggleSectorMode = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                viewModel.setViewMode(
+                    if (state.viewMode == ViewMode.GENERAL) ViewMode.BY_SECTOR else ViewMode.GENERAL,
+                )
+            },
+            onSelectSector = { selectedSector = it },
+        )
 
-        SectorChips(state, selectedSector, onSelect = { selectedSector = it })
-
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
         PullToRefreshBox(
             isRefreshing = pullRefreshing,
@@ -300,23 +317,17 @@ fun RankingScreen(
             },
             modifier = Modifier.fillMaxSize(),
         ) {
-            AnimatedContent(
-                targetState = state.isLoading,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                label = "loading",
-            ) { loading ->
-                when {
-                    loading -> SkeletonList()
-                    state.totalCount == 0 -> EmptySyncState()
-                    displayItems.isEmpty() -> EmptyFilteredState(
-                        onClear = {
-                            selectedSector = null
-                            viewModel.clearFilters()
-                        },
-                    )
-                    state.viewMode == ViewMode.GENERAL -> GeneralList(displayItems, state.market, onCompanyClick)
-                    else -> SectorGroupedList(displayItems, state.market, state.sectorStats, onCompanyClick)
-                }
+            when {
+                state.isLoading -> SkeletonList()
+                state.totalCount == 0 -> EmptySyncState()
+                displayItems.isEmpty() -> EmptyFilteredState(
+                    onClear = {
+                        selectedSector = null
+                        viewModel.clearFilters()
+                    },
+                )
+                state.viewMode == ViewMode.GENERAL -> GeneralList(displayItems, state.market, onCompanyClick)
+                else -> SectorGroupedList(displayItems, state.market, state.sectorStats, onCompanyClick)
             }
         }
     }
@@ -327,25 +338,50 @@ fun RankingScreen(
 }
 
 @Composable
-private fun SectorChips(state: RankingUiState, selected: String?, onSelect: (String?) -> Unit) {
+private fun SectorAndModeStrip(
+    state: RankingUiState,
+    selectedSector: String?,
+    onToggleSectorMode: () -> Unit,
+    onSelectSector: (String?) -> Unit,
+) {
     val colors = LocalLynchColors.current
-    val sectors = state.sectorStats.keys.sorted()
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            FilterChip(
-                selected = selected == null,
-                onClick = { onSelect(null) },
-                label = { Text("Todos") },
+    val sectors = remember(state.sectorStats) { state.sectorStats.keys.sorted() }
+    val bySector = state.viewMode == ViewMode.BY_SECTOR
+
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        item(key = "_mode_toggle") {
+            LynchFilterPill(
+                label = "Agrupar",
+                selected = bySector,
+                onClick = onToggleSectorMode,
+                leadingIcon = Icons.Rounded.AccountTree,
             )
         }
-        items(sectors) { sector ->
-            FilterChip(
-                selected = selected == sector,
-                onClick = { onSelect(if (selected == sector) null else sector) },
-                label = { Text(sector) },
-                leadingIcon = {
-                    Icon(sectorIcon(sector), null, Modifier.size(14.dp), tint = colors.textSecondary)
-                },
+        item(key = "_divider") {
+            Box(
+                Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(colors.borderSubtle),
+            )
+        }
+        item(key = "_all") {
+            LynchFilterPill(
+                label = "Todos",
+                selected = selectedSector == null,
+                onClick = { onSelectSector(null) },
+            )
+        }
+        items(sectors, key = { it }) { sector ->
+            LynchFilterPill(
+                label = sector,
+                selected = selectedSector == sector,
+                onClick = { onSelectSector(if (selectedSector == sector) null else sector) },
+                leadingIcon = sectorIcon(sector),
             )
         }
     }
@@ -355,14 +391,15 @@ private fun SectorChips(state: RankingUiState, selected: String?, onSelect: (Str
 private fun SkeletonList() {
     val colors = LocalLynchColors.current
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(6) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(140.dp)
+                    .height(118.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .shimmerEffect()
                     .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp)),
             )
@@ -419,10 +456,14 @@ private fun EmptyFilteredState(onClear: () -> Unit) {
 @Composable
 private fun GeneralList(items: List<RankingItem>, market: Market, onCompanyClick: (String) -> Unit) {
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        items(items, key = { it.company.ticker }) { item ->
+        items(
+            items = items,
+            key = { it.company.ticker },
+            contentType = { "stock_card" },
+        ) { item ->
             StockRankCard(item = item, market = market, onClick = { onCompanyClick(item.company.ticker) })
         }
     }
@@ -435,22 +476,26 @@ private fun SectorGroupedList(
     sectorStats: Map<String, SectorStats>,
     onCompanyClick: (String) -> Unit,
 ) {
-    val groups = items.groupBy { it.company.sector ?: Ranking.OUTROS }
+    val groups = remember(items) { items.groupBy { it.company.sector ?: Ranking.OUTROS } }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         groups.forEach { (sector, itemsInSector) ->
             val isExpanded = expanded[sector] ?: true
-            item(key = "header_$sector") {
+            item(key = "header_$sector", contentType = "sector_header") {
                 SectorHeader(sector, itemsInSector, sectorStats[sector], isExpanded) {
                     expanded[sector] = !isExpanded
                 }
             }
             if (isExpanded) {
-                items(itemsInSector, key = { "item_${it.company.ticker}" }) { item ->
+                items(
+                    items = itemsInSector,
+                    key = { "item_${it.company.ticker}" },
+                    contentType = { "stock_card" },
+                ) { item ->
                     StockRankCard(item = item, market = market, onClick = { onCompanyClick(item.company.ticker) })
                 }
             }
@@ -468,23 +513,25 @@ private fun SectorHeader(
 ) {
     val colors = LocalLynchColors.current
     val rotation by animateFloatAsState(targetValue = if (expanded) 180f else 0f, label = "chevron")
+    val shape = RoundedCornerShape(12.dp)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.borderSubtle, shape)
             .clickable { onToggle() }
-            .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
-            .background(colors.surfaceElevated, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Icon(sectorIcon(sector), null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
+        Icon(sectorIcon(sector), null, tint = colors.accentPrimary, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(9.dp))
         Text(
             sector,
             style = MaterialTheme.typography.titleSmall,
             color = colors.textPrimary,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -494,9 +541,9 @@ private fun SectorHeader(
         if (stats != null) {
             Spacer(Modifier.width(8.dp))
             Text(
-                "P/L med. ${Formatters.ratio(stats.medianPe)} · ROE med. ${Formatters.percent(stats.medianRoe)}",
+                "P/L ${Formatters.ratio(stats.medianPe)} · ROE ${Formatters.percent(stats.medianRoe)}",
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.textMuted,
+                color = colors.textSecondary,
             )
         }
         Spacer(Modifier.width(6.dp))
@@ -565,6 +612,7 @@ private fun FilterSheet(
                         option.label,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (selected) colors.accentPrimary else colors.textPrimary,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     )
                     Spacer(Modifier.weight(1f))
                     if (selected) Text("✓", color = colors.accentPrimary, fontWeight = FontWeight.Bold)
@@ -581,24 +629,24 @@ private fun FilterSheet(
             Spacer(Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FilterChip(
+                LynchFilterPill(
+                    label = "Todas",
                     selected = state.filters.category == null,
                     onClick = { viewModel.setCategory(null) },
-                    label = { Text("Todas") },
                 )
                 FILTERABLE_CATEGORIES.forEach { cat ->
                     val selected = state.filters.category == cat
-                    FilterChip(
+                    LynchFilterPill(
+                        label = cat.label,
                         selected = selected,
                         onClick = { viewModel.setCategory(if (selected) null else cat) },
-                        label = { Text(cat.label) },
                     )
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
                 "Filtros rápidos",
                 style = MaterialTheme.typography.titleMedium,

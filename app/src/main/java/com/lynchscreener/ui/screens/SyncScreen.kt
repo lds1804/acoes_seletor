@@ -2,8 +2,6 @@ package com.lynchscreener.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -53,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lynchscreener.data.repository.ThemeMode
 import com.lynchscreener.ui.components.PulsingDot
 import com.lynchscreener.ui.components.SegmentedPill
+import com.lynchscreener.ui.components.SmoothProgressBar
 import com.lynchscreener.ui.sync.SyncViewModel
 import com.lynchscreener.ui.theme.LocalLynchColors
 import com.lynchscreener.worker.DeviceConditions
@@ -84,21 +84,18 @@ fun SyncScreen(viewModel: SyncViewModel) {
         }
 
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Button(
-                    onClick = viewModel::triggerNow,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentPrimary, contentColor = colors.onAccent),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Refresh, null)
-                    Text("  Sincronizar próximo lote agora")
-                }
+                GlobalStatusCard(
+                    status = state.syncStatus,
+                    conditions = state.conditions,
+                    wifiOnly = state.wifiOnly,
+                    chargingOnly = state.chargingOnly,
+                    onTriggerNow = viewModel::triggerNow,
+                )
             }
-
-            item { GlobalStatusCard(state.syncStatus, state.conditions, state.wifiOnly, state.chargingOnly) }
 
             if (state.download.active) {
                 item { DownloadCard(state.download) }
@@ -111,7 +108,7 @@ fun SyncScreen(viewModel: SyncViewModel) {
                     modifier = Modifier.fillMaxWidth().border(1.dp, colors.borderSubtle, RoundedCornerShape(18.dp)),
                 ) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("Progresso das filas", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                        Text("Cobertura da base local", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
                         if (snapshot == null) {
                             Text("Calculando…", color = colors.textSecondary)
@@ -152,14 +149,14 @@ fun SyncScreen(viewModel: SyncViewModel) {
                     modifier = Modifier.fillMaxWidth().border(1.dp, colors.borderSubtle, RoundedCornerShape(18.dp)),
                 ) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("Configurações de background", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                        Text("Automação em segundo plano", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
                         ToggleRow(Icons.Rounded.Wifi, "Somente no Wi-Fi", state.wifiOnly, viewModel::setWifiOnly)
                         Spacer(Modifier.height(6.dp))
                         ToggleRow(Icons.Rounded.BatteryChargingFull, "Somente carregando", state.chargingOnly, viewModel::setChargingOnly)
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "As filas periódicas são atualizadas imediatamente ao alterar os limites.",
+                            "As filas periódicas respeitam essas preferências e são atualizadas imediatamente.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textMuted,
                         )
@@ -178,6 +175,7 @@ private fun GlobalStatusCard(
     conditions: DeviceConditions?,
     wifiOnly: Boolean,
     chargingOnly: Boolean,
+    onTriggerNow: () -> Unit,
 ) {
     val colors = LocalLynchColors.current
     val isSyncing = status.isSyncing
@@ -190,89 +188,104 @@ private fun GlobalStatusCard(
 
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = if (isSyncing) colors.surfaceElevated else colors.surfaceCard,
+        color = colors.surfaceCard,
         modifier = Modifier
             .fillMaxWidth()
             .border(
                 width = 1.dp,
                 color = when {
-                    isSyncing -> colors.accentPrimary.copy(alpha = 0.4f)
-                    isWaiting -> colors.scoreNeutral.copy(alpha = 0.4f)
+                    isSyncing -> colors.accentPrimary.copy(alpha = 0.45f)
+                    isWaiting -> colors.scoreNeutral.copy(alpha = 0.45f)
                     else -> colors.borderSubtle
                 },
                 shape = RoundedCornerShape(18.dp),
             )
             .animateContentSize(),
     ) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            PulsingDot(
-                color = when {
-                    isSyncing -> colors.accentPrimary
-                    isWaiting -> colors.scoreNeutral
-                    else -> colors.positive
-                },
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = when {
-                        isSyncing -> "Sincronizando…"
-                        isWaiting -> "Aguardando condições"
-                        else -> "Base atualizada"
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PulsingDot(
+                    color = when {
+                        isSyncing -> colors.accentPrimary
+                        isWaiting -> colors.scoreNeutral
+                        else -> colors.positive
                     },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.Bold,
+                    size = 10.dp,
+                    active = isSyncing,
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = when {
-                        isSyncing -> "O WorkManager está processando as filas em segundo plano."
-                        isWaiting && blockers.isNotEmpty() ->
-                            "${status.enqueuedTasks} tarefa(s) na fila, bloqueada(s) por: " +
-                                blockers.joinToString(", ") + "."
-                        isWaiting -> "${status.enqueuedTasks} tarefa(s) na fila. O download da " +
-                            "CVM só roda no Wi-Fi."
-                        else -> "Nenhuma sincronização ativa no momento."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                )
-                if (conditions != null && (isWaiting || isSyncing)) {
-                    Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
                     Text(
-                        text = buildString {
-                            append("Bateria ")
-                            append(conditions.batteryPercent?.let { "$it%" } ?: "?")
-                            if (conditions.isCharging) append(" · carregando")
-                            append(if (conditions.isOnWifi) " · Wi-Fi" else " · sem Wi-Fi")
-                            append(if (conditions.hasConnection) "" else " · offline")
+                        text = when {
+                            isSyncing -> "Sincronizando…"
+                            isWaiting -> "Fila aguardando rede"
+                            else -> "Base local atualizada"
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textMuted,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = when {
+                            isSyncing -> "Processando cotações e balanços em segundo plano."
+                            isWaiting && blockers.isNotEmpty() ->
+                                "${status.enqueuedTasks} lote(s) aguardando: ${blockers.joinToString(", ")}."
+                            isWaiting -> "${status.enqueuedTasks} lote(s) na fila aguardando Wi-Fi."
+                            else -> "Todos os lotes pendentes foram concluídos."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                val (badgeText, badgeTone) = when {
+                    isSyncing -> "ATIVO" to colors.accentPrimary
+                    isWaiting -> "FILA" to colors.scoreNeutral
+                    else -> "OK" to colors.positive
+                }
+                Surface(color = badgeTone.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        badgeText,
+                        color = badgeTone,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }
-            when {
-                isSyncing -> Unit
-                isWaiting -> Surface(color = colors.scoreNeutral.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
-                    Text(
-                        "PENDENTE",
-                        color = colors.scoreNeutral,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-                else -> Surface(color = colors.positive.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
-                    Text(
-                        "OK",
-                        color = colors.positive,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
+
+            if (conditions != null && (isWaiting || isSyncing)) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = buildString {
+                        append("Bateria ")
+                        append(conditions.batteryPercent?.let { "$it%" } ?: "?")
+                        if (conditions.isCharging) append(" · carregando")
+                        append(if (conditions.isOnWifi) " · Wi-Fi" else " · dados móveis")
+                        append(if (conditions.hasConnection) "" else " · offline")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onTriggerNow,
+                enabled = !isSyncing,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accentPrimary,
+                    contentColor = colors.onAccent,
+                ),
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+            ) {
+                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (isSyncing) "Sincronização em andamento…" else "Sincronizar próximo lote agora",
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }
@@ -282,11 +295,6 @@ private fun GlobalStatusCard(
 private fun DownloadCard(download: SyncProgress.State) {
     val colors = LocalLynchColors.current
     val fraction = download.fraction
-    val animated by animateFloatAsState(
-        targetValue = fraction ?: 0f,
-        animationSpec = tween(durationMillis = 400),
-        label = "downloadBar",
-    )
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -297,7 +305,7 @@ private fun DownloadCard(download: SyncProgress.State) {
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PulsingDot(color = colors.accentPrimary)
+                PulsingDot(color = colors.accentPrimary, active = true)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -327,15 +335,15 @@ private fun DownloadCard(download: SyncProgress.State) {
             Spacer(Modifier.height(10.dp))
 
             if (fraction != null) {
-                LinearProgressIndicator(
-                    progress = { animated.coerceIn(0f, 1f) },
+                SmoothProgressBar(
+                    progress = fraction,
                     color = colors.accentPrimary,
                     trackColor = colors.surfaceCard,
-                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                    height = 8.dp,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "${(animated * 100).toInt()}% · pacotes restantes: ${download.pendingPackages}",
+                    text = "${(fraction * 100).toInt()}% · pacotes restantes: ${download.pendingPackages}",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textMuted,
                 )
@@ -343,7 +351,7 @@ private fun DownloadCard(download: SyncProgress.State) {
                 LinearProgressIndicator(
                     color = colors.accentPrimary,
                     trackColor = colors.surfaceCard,
-                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -367,18 +375,17 @@ private fun DownloadCard(download: SyncProgress.State) {
 private fun ProgressBar(label: String, done: Int, total: Int) {
     val colors = LocalLynchColors.current
     val fraction = if (total > 0) done.toFloat() / total else 0f
-    val animated by animateFloatAsState(targetValue = fraction, label = "syncBar")
     Column(Modifier.padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary, modifier = Modifier.weight(1f))
-            Text("$done / $total", style = MaterialTheme.typography.labelMedium, color = colors.accentPrimary, fontWeight = FontWeight.SemiBold)
+            Text("$done / $total", style = MaterialTheme.typography.labelMedium, color = colors.accentPrimary, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(6.dp))
-        LinearProgressIndicator(
-            progress = { animated.coerceIn(0f, 1f) },
+        SmoothProgressBar(
+            progress = fraction,
             color = colors.accentPrimary,
             trackColor = colors.surfaceElevated,
-            modifier = Modifier.fillMaxWidth().height(8.dp),
+            height = 7.dp,
         )
     }
 }
@@ -411,6 +418,7 @@ private fun ConsoleCard(lines: List<String>) {
             ) {
                 Text("Console de logs", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Text("${lines.size}", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                Spacer(Modifier.width(4.dp))
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     null,

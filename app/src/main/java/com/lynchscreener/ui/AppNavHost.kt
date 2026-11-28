@@ -1,12 +1,18 @@
 package com.lynchscreener.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -16,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -44,7 +51,11 @@ private object Routes {
     fun detail(ticker: String) = "detail/$ticker"
 }
 
-private data class BottomTab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+private data class BottomTab(
+    val route: String,
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+)
 
 @Composable
 fun AppNavHost(container: AppContainer) {
@@ -55,38 +66,48 @@ fun AppNavHost(container: AppContainer) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
 
-    val tabs = listOf(
-        BottomTab(Routes.RANKING, "Ranking", Icons.Rounded.Leaderboard),
-        BottomTab(Routes.SYNC, "Sincronizar", Icons.Rounded.Sync),
-        BottomTab(Routes.PORTFOLIO, "Carteira", Icons.Rounded.PieChart),
-    )
+    val tabs = remember {
+        listOf(
+            BottomTab(Routes.RANKING, "Ranking", Icons.Rounded.Leaderboard),
+            BottomTab(Routes.SYNC, "Sincronizar", Icons.Rounded.Sync),
+            BottomTab(Routes.PORTFOLIO, "Carteira", Icons.Rounded.PieChart),
+        )
+    }
     val showBottomBar = tabs.any { it.route == currentRoute }
 
     Scaffold(
         containerColor = colors.background,
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar(containerColor = colors.surfaceCard) {
-                    tabs.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentRoute == tab.route,
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = colors.accentPrimary,
-                                selectedTextColor = colors.textPrimary,
-                                indicatorColor = colors.surfaceElevated,
-                                unselectedIconColor = colors.textMuted,
-                                unselectedTextColor = colors.textMuted,
-                            ),
-                        )
+                Column {
+                    HorizontalDivider(thickness = 1.dp, color = colors.borderSubtle)
+                    NavigationBar(
+                        containerColor = colors.surfaceCard,
+                        tonalElevation = 0.dp,
+                    ) {
+                        tabs.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentRoute == tab.route,
+                                onClick = {
+                                    if (currentRoute != tab.route) {
+                                        navController.navigate(tab.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
+                                },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = colors.accentPrimary,
+                                    selectedTextColor = colors.textPrimary,
+                                    indicatorColor = colors.accentPrimary.copy(alpha = 0.14f),
+                                    unselectedIconColor = colors.textMuted,
+                                    unselectedTextColor = colors.textMuted,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -95,6 +116,10 @@ fun AppNavHost(container: AppContainer) {
         NavHost(
             navController = navController,
             startDestination = Routes.RANKING,
+            enterTransition = { EnterTransition.None },
+            exitTransition = { ExitTransition.None },
+            popEnterTransition = { EnterTransition.None },
+            popExitTransition = { ExitTransition.None },
             modifier = Modifier.padding(padding),
         ) {
             composable(Routes.RANKING) {
@@ -118,6 +143,10 @@ fun AppNavHost(container: AppContainer) {
             composable(
                 route = Routes.DETAIL,
                 arguments = listOf(navArgument("ticker") { type = NavType.StringType }),
+                enterTransition = { fadeIn(tween(120)) },
+                exitTransition = { fadeOut(tween(100)) },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { fadeOut(tween(100)) },
             ) {
                 val vm: DetailViewModel = viewModel(factory = factory)
                 StockDetailScreen(viewModel = vm, onBack = { navController.popBackStack() })

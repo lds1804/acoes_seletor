@@ -1,35 +1,40 @@
 package com.lynchscreener.ui.components
 
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.lynchscreener.ui.theme.LocalLynchColors
 
 /**
- * Custom segmented pill control with an animated sliding indicator.
- * Container uses `SurfaceElevated`; the indicator slides between options.
+ * Lightweight segmented control WITHOUT `BoxWithConstraints` (`SubcomposeLayout`).
+ *
+ * Uses `onSizeChanged` + RenderNode `graphicsLayer` translation so sliding between
+ * options never triggers subcomposition or layout thrashing.
  */
 @Composable
 fun SegmentedPill(
@@ -37,30 +42,53 @@ fun SegmentedPill(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    subtle: Boolean = false,
 ) {
     val colors = LocalLynchColors.current
-    BoxWithConstraints(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surfaceElevated),
-    ) {
-        val segmentWidth = maxWidth / options.size
-        val indicatorX by animateDpAsState(
-            targetValue = segmentWidth * selectedIndex,
-            animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-            label = "segmentedIndicator",
-        )
+    val count = options.size.coerceAtLeast(1)
+    var totalWidthPx by remember { mutableIntStateOf(0) }
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 500f),
+        label = "segmentedSlide",
+    )
 
-        // Sliding indicator
-        Box(
-            Modifier
-                .offset(x = indicatorX)
-                .width(segmentWidth)
-                .fillMaxHeight()
-                .padding(3.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(colors.accentPrimary),
-        )
+    val containerShape = RoundedCornerShape(12.dp)
+    val indicatorColor = if (subtle) colors.surfaceCard else colors.accentPrimary
+    val selectedTextColor = if (subtle) colors.textPrimary else colors.onAccent
+
+    Box(
+        modifier = modifier
+            .clip(containerShape)
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.borderSubtle, containerShape)
+            .onSizeChanged { totalWidthPx = it.width }
+            .padding(3.dp),
+    ) {
+        if (totalWidthPx > 0) {
+            Box(
+                Modifier
+                    .layout { measurable, constraints ->
+                        val segW = constraints.maxWidth / count
+                        val placeable = measurable.measure(
+                            Constraints.fixed(segW, constraints.maxHeight),
+                        )
+                        layout(segW, constraints.maxHeight) {
+                            placeable.place(0, 0)
+                        }
+                    }
+                    .graphicsLayer {
+                        val segW = size.width
+                        translationX = segW * animatedIndex
+                    }
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(indicatorColor)
+                    .then(
+                        if (subtle) Modifier.border(1.dp, colors.borderSubtle, RoundedCornerShape(9.dp))
+                        else Modifier,
+                    ),
+            )
+        }
 
         Row(Modifier.fillMaxSize()) {
             options.forEachIndexed { index, label ->
@@ -70,14 +98,16 @@ fun SegmentedPill(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable(interactionSource = interactionSource, indication = null) { onSelect(index) },
+                        .clickable(interactionSource = interactionSource, indication = null) {
+                            onSelect(index)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) colors.onAccent else colors.textSecondary,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) selectedTextColor else colors.textSecondary,
                     )
                 }
             }

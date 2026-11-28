@@ -16,36 +16,63 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lynchscreener.ui.theme.LocalLynchColors
 
-/** Pulsing dot that indicates live background work. */
+/**
+ * Status dot.
+ *
+ * Performance critical: when [active] is false, NO [rememberInfiniteTransition]
+ * is created so the UI thread stays completely idle (0 FPS) when nothing is
+ * syncing. When [active] is true, alpha/scale are applied inside [graphicsLayer]
+ * so animation runs on the RenderNode without triggering Compose recomposition
+ * or relayout.
+ */
 @Composable
-fun PulsingDot(color: Color, modifier: Modifier = Modifier, size: Dp = 10.dp) {
+fun PulsingDot(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 8.dp,
+    active: Boolean = false,
+) {
+    if (!active) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(color),
+        )
+        return
+    }
+
     val transition = rememberInfiniteTransition(label = "pulse")
-    val scale by transition.animateFloat(
-        initialValue = 0.6f,
+    val pulseState = transition.animateFloat(
+        initialValue = 0.45f,
         targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-        label = "pulseScale",
+        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+        label = "pulseAlpha",
     )
     Box(
         modifier = modifier
             .size(size)
-            .scale(scale)
+            .graphicsLayer {
+                val v = pulseState.value
+                alpha = v
+                scaleX = 0.85f + 0.15f * v
+                scaleY = 0.85f + 0.15f * v
+            }
             .clip(CircleShape)
             .background(color),
     )
 }
 
 /**
- * Reusable shimmer skeleton modifier. Draws an animated linear-gradient
- * sweeping across the surface using [drawBehind].
+ * Reusable shimmer skeleton modifier used only while initial DB state loads.
  */
 fun Modifier.shimmerEffect(): Modifier = composed {
     val colors = LocalLynchColors.current

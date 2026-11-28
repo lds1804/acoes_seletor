@@ -5,23 +5,23 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 // ---------------------------------------------------------------------------
-// Dark Mode (default) — deep graphite, low eye-strain
+// Dark Mode — Obsidian & Slate institutional fintech palette
 // ---------------------------------------------------------------------------
-val BackgroundDark = Color(0xFF0B0E11)
-val SurfaceCardDark = Color(0xFF141920)
-val SurfaceElevatedDark = Color(0xFF1C232D)
-val BorderSubtleDark = Color(0xFF242D3A)
-val TextPrimaryDark = Color(0xFFF3F4F6)
-val TextSecondaryDark = Color(0xFF9CA3AF)
-val TextMutedDark = Color(0xFF6B7280)
+val BackgroundDark = Color(0xFF090C10)
+val SurfaceCardDark = Color(0xFF11161E)
+val SurfaceElevatedDark = Color(0xFF171E29)
+val BorderSubtleDark = Color(0xFF212B3A)
+val TextPrimaryDark = Color(0xFFF8FAFC)
+val TextSecondaryDark = Color(0xFF94A3B8)
+val TextMutedDark = Color(0xFF64748B)
 
 // ---------------------------------------------------------------------------
-// Light Mode (clean alternative)
+// Light Mode — Crisp editorial light palette
 // ---------------------------------------------------------------------------
-val BackgroundLight = Color(0xFFF5F7FA)
+val BackgroundLight = Color(0xFFF3F6FA)
 val SurfaceCardLight = Color(0xFFFFFFFF)
-val SurfaceElevatedLight = Color(0xFFEDF1F7)
-val BorderSubtleLight = Color(0xFFE2E8F0)
+val SurfaceElevatedLight = Color(0xFFEFF3F8)
+val BorderSubtleLight = Color(0xFFDCE3EE)
 val TextPrimaryLight = Color(0xFF0F172A)
 val TextSecondaryLight = Color(0xFF475569)
 val TextMutedLight = Color(0xFF64748B)
@@ -29,17 +29,17 @@ val TextMutedLight = Color(0xFF64748B)
 // ---------------------------------------------------------------------------
 // Semantic — Peter Lynch score & indicators
 // ---------------------------------------------------------------------------
-val ScoreExcellent = Color(0xFF10B981) // 80..100 — pechincha / forte (emerald)
-val ScoreGood = Color(0xFF38BDF8)      // 60..79  — bom / preço justo (cyan)
-val ScoreNeutral = Color(0xFFF59E0B)   // 40..59  — neutro / atenção (amber)
-val ScorePoor = Color(0xFFEF4444)      // 0..39   — caro / alerta (coral)
+val ScoreExcellent = Color(0xFF10B981) // 80..100 — emerald
+val ScoreGood = Color(0xFF38BDF8)      // 60..79  — sky cyan
+val ScoreNeutral = Color(0xFFF59E0B)   // 40..59  — amber
+val ScorePoor = Color(0xFFEF4444)      // 0..39   — coral
 
-val AccentPrimary = Color(0xFF10B981)  // primary buttons / active indicators
-val MarketBR = Color(0xFF22C55E)       // subtle BR detail
-val MarketUS = Color(0xFF3B82F6)       // subtle US detail
+val AccentPrimary = Color(0xFF10B981)
+val MarketBR = Color(0xFF22C55E)
+val MarketUS = Color(0xFF3B82F6)
 
-val InfoBannerBlue = Color(0xFF1E3A5F)
-val OnInfoBannerBlue = Color(0xFFBFDBFE)
+val InfoBannerBlue = Color(0xFF172B46)
+val OnInfoBannerBlue = Color(0xFFBAE6FD)
 
 @Immutable
 data class LynchColors(
@@ -73,7 +73,7 @@ val DarkLynchColors = LynchColors(
     textSecondary = TextSecondaryDark,
     textMuted = TextMutedDark,
     accentPrimary = AccentPrimary,
-    onAccent = Color(0xFF052E1B),
+    onAccent = Color(0xFF042617),
     scoreExcellent = ScoreExcellent,
     scoreGood = ScoreGood,
     scoreNeutral = ScoreNeutral,
@@ -94,12 +94,12 @@ val LightLynchColors = LynchColors(
     textPrimary = TextPrimaryLight,
     textSecondary = TextSecondaryLight,
     textMuted = TextMutedLight,
-    accentPrimary = AccentPrimary,
+    accentPrimary = Color(0xFF059669),
     onAccent = Color(0xFFFFFFFF),
-    scoreExcellent = ScoreExcellent,
+    scoreExcellent = Color(0xFF059669),
     scoreGood = Color(0xFF0284C7),
-    scoreNeutral = ScoreNeutral,
-    scorePoor = ScorePoor,
+    scoreNeutral = Color(0xFFD97706),
+    scorePoor = Color(0xFFDC2626),
     marketBr = Color(0xFF16A34A),
     marketUs = Color(0xFF2563EB),
     positive = Color(0xFF059669),
@@ -124,4 +124,15 @@ fun scoreLabel(score: Int): String = when {
     score >= 60 -> "Bom preço"
     score >= 40 -> "Atenção"
     else -> "Alerta"
+}
+
+/** Semantic tint for each Peter Lynch category badge. */
+fun categoryColor(category: String, colors: LynchColors): Color = when (category) {
+    "Fast Grower" -> colors.scoreExcellent
+    "Stalwart" -> colors.scoreGood
+    "Asset Play" -> Color(0xFFA78BFA)
+    "Turnaround" -> colors.scoreNeutral
+    "Cyclical" -> Color(0xFFFB923C)
+    "Value Trap" -> colors.negative
+    else -> colors.textSecondary
 }

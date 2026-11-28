@@ -1,27 +1,35 @@
 package com.lynchscreener.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.lynchscreener.domain.model.Market
-import com.lynchscreener.ui.format.Formatters
+import androidx.compose.ui.unit.sp
 import com.lynchscreener.ui.theme.LocalLynchColors
 
 /** Uppercase muted label for indicator names (P/L, P/VP, ROE, DY, PEGY). */
@@ -31,7 +39,10 @@ fun IndicatorLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text.uppercase(),
         style = MaterialTheme.typography.labelSmall,
+        fontSize = 9.5.sp,
+        letterSpacing = 0.5.sp,
         color = colors.textMuted,
+        maxLines = 1,
         modifier = modifier,
     )
 }
@@ -52,22 +63,27 @@ fun IndicatorValue(
             text = value,
             style = MaterialTheme.typography.titleSmall,
             color = if (valueColor == Color.Unspecified) colors.textPrimary else valueColor,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** Small translucent seal/badge (e.g. "Caixa Líq."). */
+/** Small translucent seal/badge (e.g. "Caixa Líq.", category, alert). */
 @Composable
 fun MiniSeal(text: String, color: Color, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
         color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(color.copy(alpha = 0.14f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .background(color.copy(alpha = 0.13f))
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
     )
 }
 
@@ -75,20 +91,93 @@ fun MiniSeal(text: String, color: Color, modifier: Modifier = Modifier) {
 @Composable
 fun RankPill(rank: Int, modifier: Modifier = Modifier) {
     val colors = LocalLynchColors.current
-    val (bg, fg) = when (rank) {
-        1 -> Color(0xFF7C5C0A).copy(alpha = 0.18f) to Color(0xFFFBBF24)
-        2 -> Color(0xFF64748B).copy(alpha = 0.18f) to Color(0xFFCBD5E1)
-        3 -> Color(0xFF9A6A2F).copy(alpha = 0.18f) to Color(0xFFE0A96D)
-        else -> colors.surfaceElevated to colors.textSecondary
+    val (bg, fg, borderCol) = when (rank) {
+        1 -> Triple(Color(0xFFFBBF24).copy(alpha = 0.15f), Color(0xFFFBBF24), Color(0xFFFBBF24).copy(alpha = 0.35f))
+        2 -> Triple(Color(0xFFCBD5E1).copy(alpha = 0.14f), Color(0xFFE2E8F0), Color(0xFFCBD5E1).copy(alpha = 0.30f))
+        3 -> Triple(Color(0xFFE0A96D).copy(alpha = 0.15f), Color(0xFFE0A96D), Color(0xFFE0A96D).copy(alpha = 0.32f))
+        else -> Triple(colors.surfaceElevated, colors.textSecondary, colors.borderSubtle)
     }
-    Text(
-        text = "#$rank",
-        style = MaterialTheme.typography.labelMedium,
-        color = fg,
-        fontWeight = FontWeight.Bold,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
+            .border(1.dp, borderCol, RoundedCornerShape(8.dp))
             .padding(horizontal = 7.dp, vertical = 3.dp),
-    )
+    ) {
+        Text(
+            text = "#$rank",
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+/**
+ * Custom rounded progress bar without Material 3's stop-dot or track gap.
+ */
+@Composable
+fun SmoothProgressBar(
+    progress: Float,
+    color: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 6.dp,
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Canvas(modifier.fillMaxWidth().height(height)) {
+        val r = CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(color = trackColor, size = size, cornerRadius = r)
+        if (clamped > 0f) {
+            val fillWidth = (size.width * clamped).coerceAtLeast(size.height)
+            drawRoundRect(
+                color = color,
+                size = Size(fillWidth.coerceAtMost(size.width), size.height),
+                cornerRadius = r,
+            )
+        }
+    }
+}
+
+/**
+ * Custom themed filter pill (replaces Material 3's blue-tinted FilterChip so
+ * chips harmonize with the emerald/slate palette).
+ */
+@Composable
+fun LynchFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+) {
+    val colors = LocalLynchColors.current
+    val shape = RoundedCornerShape(10.dp)
+    val bg = if (selected) colors.accentPrimary.copy(alpha = 0.16f) else colors.surfaceCard
+    val border = if (selected) colors.accentPrimary.copy(alpha = 0.65f) else colors.borderSubtle
+    val fg = if (selected) colors.accentPrimary else colors.textSecondary
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .height(34.dp)
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, border, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp),
+    ) {
+        if (leadingIcon != null) {
+            Icon(leadingIcon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
 }

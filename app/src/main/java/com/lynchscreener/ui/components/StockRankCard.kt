@@ -1,11 +1,11 @@
 package com.lynchscreener.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,12 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -28,17 +26,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lynchscreener.domain.model.LynchFlag
 import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RankingItem
 import com.lynchscreener.ui.format.Formatters
 import com.lynchscreener.ui.theme.LocalLynchColors
+import com.lynchscreener.ui.theme.LynchColors
+import com.lynchscreener.ui.theme.categoryColor
 
 /**
- * Central ranking card. Renders position pill, ticker, price, sector tag,
- * category, net-cash seal, alert flags and the 5-column metric strip.
+ * High-performance, single-pass ranking card.
+ *
+ * Avoids `Surface` elevation layers, `FlowRow` intrinsic multi-passes and
+ * spring animations so 90Hz LazyColumn flings stay locked under 6ms/frame.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StockRankCard(
     item: RankingItem,
@@ -49,84 +51,138 @@ fun StockRankCard(
     val colors = LocalLynchColors.current
     val c = item.company
     val flags = c.flags
+    val cardShape = RoundedCornerShape(16.dp)
+    val metricStripShape = RoundedCornerShape(11.dp)
 
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surfaceCard,
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp)),
+            .clip(cardShape)
+            .background(colors.surfaceCard)
+            .border(1.dp, colors.borderSubtle, cardShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RankPill(item.overallRank)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = c.ticker,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary,
-                            fontWeight = FontWeight.Bold,
-                        )
+        // Row 1: Rank + Ticker + Category + Name | Score Ring
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RankPill(item.overallRank)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = c.ticker,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 16.5.sp,
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = Formatters.price(c.price, market),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (c.lynchCategory != "Sem classificação") {
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = Formatters.price(c.price, market),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
+                        MiniSeal(
+                            text = c.lynchCategory,
+                            color = categoryColor(c.lynchCategory, colors),
                         )
                     }
+                }
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val sector = c.sector ?: "Outros"
+                    Icon(
+                        sectorIcon(sector),
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
                     Text(
-                        text = c.name ?: "—",
+                        text = "${c.name ?: sector} · #$${item.sectorRank}".replace("#$", "#"),
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        color = colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                }
-                Spacer(Modifier.width(8.dp))
-                val hasScore = c.lynchCategory != "Sem classificação"
-                if (hasScore) {
-                    LynchScoreRing(score = c.lynchScore)
-                } else {
-                    PendingScoreBadge()
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Wrapping FlowRow prevents long B3 sector names from clipping seals.
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val sector = c.sector ?: "Outros"
-                SectorTag(icon = sectorIcon(sector), text = "$sector · #${item.sectorRank}")
-                MiniSeal(
-                    text = c.lynchCategory,
-                    color = if (c.lynchCategory == "Value Trap") colors.negative else colors.textSecondary,
-                )
-                if ((c.netCashToMarketCap ?: 0.0) > 0.0) {
-                    MiniSeal(text = "Caixa Líq.", color = colors.positive)
-                }
-                if (flags.isNotEmpty()) {
-                    val primary = flags.first()
-                    val extra = if (flags.size > 1) " +${flags.size - 1}" else ""
-                    val tone = if (primary in SEVERE_FLAGS) colors.negative else colors.scoreNeutral
-                    MiniSeal(text = "⚠ ${primary.label}$extra", color = tone)
+                    if ((c.netCashToMarketCap ?: 0.0) > 0.0) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "● Caixa Líq.",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = colors.positive,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    if (flags.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        val primary = flags.first()
+                        val extra = if (flags.size > 1) "+${flags.size - 1}" else ""
+                        val tone = if (primary in SEVERE_FLAGS) colors.negative else colors.scoreNeutral
+                        Text(
+                            text = "⚠ ${primary.label}$extra",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = tone,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
-
-            Spacer(Modifier.height(12.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IndicatorValue("PEGY", Formatters.ratio(c.pegy), valueColor = pegyColor(c.pegy, colors), modifier = Modifier.weight(1f))
-                IndicatorValue("P/L", Formatters.ratio(c.pe), modifier = Modifier.weight(1f))
-                IndicatorValue("P/VP", Formatters.ratio(c.pb), modifier = Modifier.weight(1f))
-                IndicatorValue("ROE", Formatters.percent(c.roe), modifier = Modifier.weight(1f))
-                IndicatorValue("DY", Formatters.percent(c.dividendYield), modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            if (c.lynchCategory != "Sem classificação") {
+                LynchScoreRing(score = c.lynchScore, size = 44.dp, strokeWidth = 4.dp, animate = false)
+            } else {
+                PendingScoreBadge()
             }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Row 2: Tinted 5-column metric strip
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(metricStripShape)
+                .background(colors.background.copy(alpha = 0.65f))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+        ) {
+            IndicatorValue(
+                label = "PEGY",
+                value = Formatters.ratio(c.pegy),
+                valueColor = pegyColor(c.pegy, colors),
+                modifier = Modifier.weight(1f),
+            )
+            IndicatorValue(
+                label = "P/L",
+                value = Formatters.ratio(c.pe),
+                modifier = Modifier.weight(1f),
+            )
+            IndicatorValue(
+                label = "P/VP",
+                value = Formatters.ratio(c.pb),
+                modifier = Modifier.weight(1f),
+            )
+            IndicatorValue(
+                label = "ROE",
+                value = Formatters.percent(c.roe),
+                valueColor = if ((c.roe ?: 0.0) >= 0.20) colors.positive else Color.Unspecified,
+                modifier = Modifier.weight(1.05f),
+            )
+            IndicatorValue(
+                label = "DY",
+                value = Formatters.percent(c.dividendYield),
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -151,30 +207,7 @@ private fun PendingScoreBadge() {
     }
 }
 
-@Composable
-private fun SectorTag(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
-    val colors = LocalLynchColors.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .widthIn(max = 220.dp)
-            .border(1.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
-            .padding(horizontal = 6.dp, vertical = 3.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(12.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun pegyColor(pegy: Double?, colors: com.lynchscreener.ui.theme.LynchColors): Color =
+private fun pegyColor(pegy: Double?, colors: LynchColors): Color =
     when {
         pegy == null -> colors.textPrimary
         pegy < 1.0 -> colors.positive

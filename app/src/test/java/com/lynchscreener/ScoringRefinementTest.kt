@@ -126,6 +126,117 @@ class ScoringRefinementTest {
     }
 
     // ---------------------------------------------------------------
+    // Classification leftovers
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `builder with falling profit is not an asset play`() {
+        // PLPL3: P/VP 0.62 is real, but earnings are down ~11% in twelve months.
+        // A builder whose book value is being consumed is not hiding assets.
+        val score = engine.score(
+            base().copy(
+                sector = "Construção Civil",
+                subsector = "Incorporações",
+                pe = 9.0,
+                pb = 0.62,
+                roe = 0.10,
+                earningsCagr5y = 0.02,
+                earningsYoy = -0.109,
+            ),
+        )
+        assertFalse(
+            "construtora com lucro em queda não é Asset Play só por P/VP < 1",
+            score.category == LynchCategory.ASSET_PLAY,
+        )
+    }
+
+    @Test
+    fun `builder with stable profit is still an asset play`() {
+        val score = engine.score(
+            base().copy(
+                sector = "Construção Civil",
+                subsector = "Incorporações",
+                pe = 9.0,
+                pb = 0.62,
+                roe = 0.10,
+                earningsCagr5y = 0.02,
+                earningsYoy = 0.03,
+            ),
+        )
+        assertEquals(LynchCategory.ASSET_PLAY, score.category)
+    }
+
+    @Test
+    fun `car maker is cyclical even with high growth`() {
+        // LEVE3 sits under "Automóveis e Motocicletas", a classic cycle.
+        val score = engine.score(
+            base().copy(
+                sector = "Automóveis e Motocicletas",
+                subsector = "Autopeças",
+                pe = 7.0,
+                earningsCagr5y = 0.28,
+                earningsYoy = 0.22,
+            ),
+        )
+        assertEquals(LynchCategory.CYCLICAL, score.category)
+    }
+
+    @Test
+    fun `one off profit jump does not make a fast grower`() {
+        // MOTV3: +110% YoY from an asset/concession sale. Real in accounting terms,
+        // but a one-off is not a growth rate.
+        val score = engine.score(
+            base().copy(
+                pe = 6.0,
+                earningsCagr5y = 0.18,
+                earningsYoy = 1.099,
+            ),
+        )
+        assertFalse(
+            "lucro atípico de +110% não sustenta a categoria Fast Grower",
+            score.category == LynchCategory.FAST_GROWER,
+        )
+        assertTrue(score.flags.contains(LynchFlag.ATYPICAL_PROFIT))
+    }
+
+    // ---------------------------------------------------------------
+    // Broken series
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `series with impossible yield and no momentum is flagged`() {
+        // RIAA3 after a ticker change: 40% yield, P/L of 2.5 and no twelve-month
+        // comparison — three windows that cannot describe the same company.
+        val score = engine.score(
+            base().copy(
+                pe = 2.5,
+                pb = 0.5,
+                roe = 0.20,
+                dividendYield = 0.40,
+                earningsCagr5y = 0.10,
+                earningsYoy = null,
+            ),
+        )
+        assertTrue(score.flags.contains(LynchFlag.INCOMPLETE_DATA))
+        assertTrue("série quebrada não pode subir no ranking", score.totalScore <= 45)
+    }
+
+    @Test
+    fun `high yield with a real momentum is not flagged as broken`() {
+        val score = engine.score(
+            base().copy(
+                pe = 2.5,
+                pb = 0.5,
+                roe = 0.20,
+                dividendYield = 0.40,
+                earningsCagr5y = 0.10,
+                earningsYoy = 0.12,
+            ),
+        )
+        assertFalse(score.flags.contains(LynchFlag.INCOMPLETE_DATA))
+    }
+
+    // ---------------------------------------------------------------
     // Fixture
     // ---------------------------------------------------------------
 

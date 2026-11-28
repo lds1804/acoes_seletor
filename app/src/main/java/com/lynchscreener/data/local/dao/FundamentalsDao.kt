@@ -51,6 +51,22 @@ interface FundamentalsDao {
     )
     suspend fun resetPreBasisEarnings(): Int
 
+    /**
+     * Invalidates the CVM series of [tickers], forcing a re-ingest.
+     *
+     * Used when the stored profit/equity demonstrably belongs to another fiscal
+     * year (the package merge used to keep the oldest one), which makes P/L, P/VP
+     * and ROE unusable until the balance is downloaded again.
+     */
+    @Query(
+        """
+        UPDATE fundamentals
+        SET quarterlyJson = NULL, earningsHistoryJson = NULL
+        WHERE ticker IN (:tickers)
+        """
+    )
+    suspend fun resetEarnings(tickers: List<String>): Int
+
     /** Invalidate existing ranks before recomputing (Etapa 3). */
     @Query("UPDATE fundamentals SET overallRank = NULL, sectorRank = NULL")
     suspend fun clearRanks()

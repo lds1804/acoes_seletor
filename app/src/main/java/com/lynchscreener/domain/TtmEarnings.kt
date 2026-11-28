@@ -14,6 +14,21 @@ package com.lynchscreener.domain
  *     TTM(E)  = sum of the four isolated quarters ending at E
  *     YoY     = TTM(E) / TTM(E − 12 months) − 1
  *
+ * The same number can be written with year-to-date filings, which is how the CVM
+ * publishes them (2T and 3T carry both the isolated quarter and the YTD):
+ *
+ *     TTM(E) = FY(ano anterior) + YTD(E) − YTD(mesmo período do ano anterior)
+ *
+ * Both are equivalent because `Q4 = FY − (Q1+Q2+Q3)` and each isolated quarter is
+ * `YTD(n) − YTD(n−1)`; the four terms telescope into the formula above. Keeping
+ * the isolated-quarter form means the series can be stored once and re-derived
+ * offline (see `AssetRepository.rescoreAll`) without keeping YTD snapshots.
+ *
+ * A window is only accepted when it covers EXACTLY twelve months: four distinct,
+ * consecutive quarters for the current period and four for the comparison. A
+ * partial sum (three quarters, or a single quarter mistaken for a year) divided
+ * into a market cap is what produced the 2x–4x inflated P/L.
+ *
  * Pure and dependency-free so it can be unit-tested without Android/Room.
  */
 object TtmEarnings {
@@ -98,6 +113,15 @@ object TtmEarnings {
         // Only compare windows that are contiguous: a gap (missing filing) would
         // make the sum meaningless.
         val latest = ordered.first()
+
+        // A series that stops one or more fiscal years ago is not a trailing
+        // twelve months — it is history. Companies that delisted or closed their
+        // capital keep the ITRs of that era, and presenting them as "current"
+        // would divide today's market cap by an old profit.
+        if (latest.year < currentYear - 1) {
+            return annualFallback(annual, currentYear, ordered.size)
+        }
+
         val indexByQuarter = filled.keys
         val currentWindow = (0..3).map { latest.index - it }
         if (currentWindow.any { it !in indexByQuarter }) {

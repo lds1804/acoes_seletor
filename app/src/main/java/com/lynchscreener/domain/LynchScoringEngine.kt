@@ -31,7 +31,7 @@ class LynchScoringEngine {
          * Bump whenever the scoring rules change, so already persisted scores are
          * recomputed on the next launch ([com.lynchscreener.data.repository.AssetRepository.rescoreAll]).
          */
-        const val SCORING_ENGINE_VERSION = 4
+        const val SCORING_ENGINE_VERSION = 5
 
         // Non-financial sectors. Weights follow Lynch's GARP priorities: earnings
         // growth and the price paid for it first, then return on capital. P/VP and
@@ -105,6 +105,17 @@ class LynchScoringEngine {
         const val ATYPICAL_YOY = 0.80
         const val ATYPICAL_CAGR = 0.50
 
+        /**
+         * Dividend yield that only exists if the earnings/price window is broken.
+         * Paired with a single-digit P/L and no twelve-month comparison, it is the
+         * signature of a series that lost its history (ticker change, merger).
+         */
+        const val SUSPECT_DY = 0.35
+        private const val SUSPECT_PE_CEILING = 3.0
+
+        /** A company whose own numbers do not line up cannot rank high. */
+        private const val SUSPECT_SERIES_CEILING = 45
+
         private val FINANCIAL_EXCLUDED_KEYWORDS = listOf(
             "corretora de seguros", "corretoras de seguros", "insurance broker",
             "serviços financeiros diversos", "servicos financeiros diversos",
@@ -143,6 +154,7 @@ class LynchScoringEngine {
             "materia", "materials", "energy", "energia", "oil", "óleo", "oleo", "gas",
             "mining", "miner", "steel", "aço", "aco", "siderurg", "metal", "commodit",
             "papel", "celulose", "petroquim", "petroq", "quim", "automobil", "montadora",
+            "automóve", "automove", "autopeç", "autopec", "motociclet",
             "veículos", "veiculos", "airline", "aére", "aere", "avia", "agro",
         )
 
@@ -212,7 +224,7 @@ class LynchScoringEngine {
         // provisions are raw material, not idle cash. Reporting it would also light
         // up the "Caixa Líq." seal in the ranking for the wrong companies.
         val netCashToMc = if (isFinancial) null else computeNetCashToMarketCap(financials)
-        val flags = collectFlags(financials)
+        val flags = collectFlags(financials, pe)
 
         val disqualifiers = findDisqualifiers(financials, pe)
         if (disqualifiers.isNotEmpty()) {
@@ -256,7 +268,7 @@ class LynchScoringEngine {
         // add up to exactly the number inside the ring. Penalties are negative
         // components, so they participate in the same sum.
         val baseScore = scored.sumOf { it.points.roundToInt() }
-        val (totalScore, adjustment) = applyCeilings(baseScore, category, financials)
+        val (totalScore, adjustment) = applyCeilings(baseScore, category, financials, flags)
 
         return LynchScore(
             totalScore = totalScore,
@@ -277,7 +289,7 @@ class LynchScoringEngine {
      * through a criterion or a ceiling — but they are persisted so the ranking and
      * the exported list can say *why* a number looks off.
      */
-    private fun collectFlags(f: Financials): List<LynchFlag> {
+    private fun collectFlags(f: Financials, pe: Double?): List<LynchFlag> {
         val flags = mutableListOf<LynchFlag>()
         val growth = f.earningsCagr5y ?: f.cagr5y
 
@@ -291,7 +303,26 @@ class LynchScoringEngine {
         if ((f.earningsYoy ?: 0.0) > ATYPICAL_YOY || (growth ?: 0.0) > ATYPICAL_CAGR) {
             flags += LynchFlag.ATYPICAL_PROFIT
         }
+        // A yield that only exists because the series is broken: 35%+ dividend,
+        // no twelve-month comparison and a single-digit P/L cannot describe the
+        // same company (ticker change, merger the source did not restate).
+        if (isSuspectSeries(f, pe)) flags += LynchFlag.INCOMPLETE_DATA
         return flags
+    }
+
+    /**
+     * Detects a series that lost its history (e.g. `RIAA3` after a ticker change).
+     *
+     * Any one of the three symptoms is common on its own; together they are the
+     * signature of incomparable windows — a trailing dividend measured against a
+     * price that belongs to another security, and an earnings multiple computed
+     * from a profit that is not the one the dividend came from.
+     */
+    private fun isSuspectSeries(f: Financials, pe: Double?): Boolean {
+        val dy = f.dividendYield ?: return false
+        return dy > SUSPECT_DY &&
+            f.earningsYoy == null &&
+            pe != null && pe > 0.0 && pe < SUSPECT_PE_CEILING
     }
 
     /**
@@ -332,6 +363,7 @@ class LynchScoringEngine {
         baseScore: Int,
         category: LynchCategory,
         f: Financials,
+        flags: List<LynchFlag> = emptyList(),
     ): Pair<Int, ScoreComponent?> {
         var adjusted = baseScore
         var ceiling = 100
@@ -341,6 +373,14 @@ class LynchScoringEngine {
             adjusted -= VALUE_TRAP_PENALTY
             ceiling = minOf(ceiling, VALUE_TRAP_CEILING)
             reasons += "Value Trap: −$VALUE_TRAP_PENALTY pts (teto de $VALUE_TRAP_CEILING)."
+        }
+
+        // A series that contradicts itself must not reach the top of the ranking:
+        // the multiples displayed for it do not describe the same twelve months.
+        if (LynchFlag.INCOMPLETE_DATA in flags) {
+            ceiling = minOf(ceiling, SUSPECT_SERIES_CEILING)
+            reasons += "Dados incompletos (série quebrada): nota limitada a " +
+                "$SUSPECT_SERIES_CEILING até a série ser reconstruída."
         }
 
         val roe = f.roe
@@ -719,10 +759,14 @@ class LynchScoringEngine {
             return LynchCategory.TURNAROUND
         }
 
+        // A business whose earnings are falling is not "cheap" in the Lynch sense,
+        // whatever the multiple says. Used by both the Value Trap and the Asset
+        // Play gates.
+        val shrinking = (growth != null && growth < 0.0) ||
+            (yoy != null && yoy <= PROFIT_DROP)
+
         // Value trap: looks cheap but the business is shrinking or unprofitable.
         if (cheap) {
-            val shrinking = (growth != null && growth < 0.0) ||
-                (yoy != null && yoy <= PROFIT_DROP)
             if (shrinking || (roe != null && roe < 0.05) || f.earningsConsistent == false) {
                 return LynchCategory.VALUE_TRAP
             }
@@ -731,7 +775,12 @@ class LynchScoringEngine {
         // Fast grower — requires a sector where growth can compound AND the last
         // twelve months confirming the trend (a negative YoY after five good years
         // is the top of the cycle, not a growth story).
-        val confirmed = yoy == null || yoy > 0.0
+        //
+        // A YoY above 80% is an event (asset sale, concession, one-off reversal),
+        // not a growth rate: MOTV3 jumped 110% once and was being labelled a Fast
+        // Grower. Above that band the company is at best a Stalwart, and the
+        // ATYPICAL_PROFIT flag tells the user why.
+        val confirmed = yoy == null || (yoy > 0.0 && yoy <= ATYPICAL_YOY)
         if (!cyclical && !financial && growth != null && growth >= 0.15 &&
             (pegy == null || pegy <= 1.5) && f.earningsConsistent != false && confirmed
         ) {
@@ -743,8 +792,14 @@ class LynchScoringEngine {
         if (cyclical) return LynchCategory.CYCLICAL
 
         // Asset play — only where hard assets are the thesis, or when cash alone
-        // already covers a quarter of the market cap.
-        if (pb != null && pb < 1.0 && (roe ?: 0.0) >= 0.05 && f.earningsConsistent != false) {
+        // already covers a quarter of the market cap. A builder whose profit is
+        // falling (PLPL3, YoY −11%) is not hiding assets: the book value is being
+        // consumed, so the discount is the market pricing that in. Any decline in
+        // the last twelve months is enough to reject the label.
+        val declining = (growth != null && growth < 0.0) || (yoy != null && yoy < 0.0)
+        if (pb != null && pb < 1.0 && (roe ?: 0.0) >= 0.05 &&
+            f.earningsConsistent != false && !declining
+        ) {
             val cashRich = (computeNetCashToMarketCap(f) ?: 0.0) >= 0.25
             if (cashRich || isAssetHeavySector(f.sector, f.subsector)) {
                 return LynchCategory.ASSET_PLAY

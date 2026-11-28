@@ -75,6 +75,17 @@ class LynchScreenerApp : Application() {
             if (rescored == null) return@launch
             SyncEventLog.log("Motor de score v$current: $rescored ativos recalculados")
             prefs.edit().putInt(KEY_SCORING_VERSION, current).apply()
+
+            // A rebuilt rule set may have invalidated a CVM series (stale balance
+            // from the package merge). Re-ingest right away instead of waiting for
+            // the weekly window, otherwise the ranking keeps the broken multiples.
+            val pending = runCatching {
+                container.repository.countPendingEarnings()
+            }.getOrDefault(0)
+            if (pending > 0) {
+                SyncEventLog.log("CVM: $pending ativos pendentes — reingestão agendada")
+                SyncScheduler.continueCvm(this@LynchScreenerApp)
+            }
         }
     }
 

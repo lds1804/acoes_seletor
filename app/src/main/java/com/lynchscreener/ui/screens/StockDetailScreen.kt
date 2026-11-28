@@ -171,8 +171,12 @@ private fun HeroCard(company: RankedCompany, market: Market, state: com.lynchscr
                     Text(company.name ?: "—", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // First pill: sector. Second: Lynch category — NOT the
+                        // subsector, which is identical to the sector for several
+                        // B3 classifications ("Programas e Serviços") and rendered
+                        // the same label twice, side by side.
                         SectorBadge(company.sector ?: "Outros")
-                        company.subsector?.let { SectorBadge(it) }
+                        SectorBadge(company.lynchCategory)
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(

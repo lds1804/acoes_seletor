@@ -130,6 +130,25 @@ fun RankingScreen(
         ).show()
     }
 
+    /**
+     * Everything in the current view, in the compact table (no company-name
+     * column, abbreviated sectors). The full 15-column table does not fit a single
+     * analysis message past a few dozen rows.
+     */
+    fun copyAll() {
+        val text = MarkdownExport.buildCompact(
+            items = displayItems,
+            market = state.market,
+            filterLabel = selectedSector ?: "Todos",
+        )
+        clipboard.setText(AnnotatedString(text))
+        Toast.makeText(
+            context,
+            "${displayItems.size} empresas copiadas para a área de transferência",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -167,7 +186,8 @@ fun RankingScreen(
                 )
                 Spacer(Modifier.width(8.dp))
 
-                // Export: tap copies the Top 30, long-press offers Top 50.
+                // Export: a tap opens the menu (Top 30 / Top 50 / Todas); a
+                // long-press keeps the old shortcut of copying the Top 30.
                 Box {
                     Box(
                         modifier = Modifier
@@ -177,11 +197,11 @@ fun RankingScreen(
                             .combinedClickable(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    copyTop(MarkdownExport.DEFAULT_LIMIT)
+                                    showExportMenu = true
                                 },
                                 onLongClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showExportMenu = true
+                                    copyTop(MarkdownExport.DEFAULT_LIMIT)
                                 },
                             ),
                         contentAlignment = Alignment.Center,
@@ -209,6 +229,13 @@ fun RankingScreen(
                             onClick = {
                                 showExportMenu = false
                                 copyTop(MarkdownExport.LARGE_LIMIT)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copiar Todas (${displayItems.size})") },
+                            onClick = {
+                                showExportMenu = false
+                                copyAll()
                             },
                         )
                     }

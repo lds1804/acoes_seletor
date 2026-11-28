@@ -15,6 +15,7 @@ import com.lynchscreener.data.remote.dto.SecFundamentals
 import com.lynchscreener.data.remote.dto.Sp500Entry
 import com.lynchscreener.domain.LynchScoringEngine
 import com.lynchscreener.domain.TtmEarnings
+import com.lynchscreener.domain.Units
 import com.lynchscreener.domain.model.Financials
 import com.lynchscreener.domain.model.LynchCategory
 import com.lynchscreener.domain.model.LynchFlag
@@ -158,7 +159,6 @@ class AssetRepository(
             }
 
             val earnings = CvmEarnings.from(raw.netIncomeByYear)
-            val statement = parentBasis(prev, asset.marketCap, raw, earnings)
             val historyJson = encodeEarnings(earnings.netIncomeByYear)
             // Keep whatever quarterly series is already stored when this run did
             // not bring any: the DFP-only packages must not erase the ITR series.
@@ -166,6 +166,19 @@ class AssetRepository(
             val quarterlyJson =
                 encodeQuarters(raw.quarterlyNetIncome) ?: prev.quarterlyJson ?: "{}"
             val ttm = ttmSummary(quarterlyJson, historyJson)
+            val cap = effectiveMarketCap(
+                ticker = ticker,
+                price = asset.price,
+                shares = prev.sharesOutstanding,
+                stored = asset.marketCap,
+            )
+            if (cap != null && cap > 0.0 && asset.marketCap != cap) {
+                val factor = asset.marketCap?.takeIf { it > 0.0 }?.let { cap / it }
+                if (factor == null || kotlin.math.abs(factor - 1.0) > 0.01) {
+                    assetDao.upsert(asset.copy(marketCap = cap))
+                }
+            }
+            val statement = parentBasis(prev, cap, raw, earnings, ttm)
 
             val financials = Financials(
                 ticker = ticker,
@@ -188,7 +201,7 @@ class AssetRepository(
                 equity = statement.equity,
                 netIncome12m = statement.netIncome,
                 sharesOutstanding = prev.sharesOutstanding,
-                marketCap = asset.marketCap,
+                marketCap = cap,
                 liquidity = prev.liquidity,
             )
             val score = engine.score(financials)
@@ -224,11 +237,15 @@ class AssetRepository(
     }
 
     /**
-     * Ratios derived from the parent-company slice of the latest fiscal year.
+     * Ratios derived from the trailing twelve months and from the parent-company
+     * equity.
      *
-     * Fallback chain per field keeps previously scraped values when the CVM
-     * statement is missing or the company reports a loss (a loss makes P/L
-     * meaningless, and the engine disqualifies it anyway).
+     * All three ratios share the same numerator/denominator on purpose: P/L uses
+     * [`income`] over the market cap, P/VP the same cap over [`equity`], and ROE is
+     * the ratio of the two — so `P/L = P/VP / ROE` is an identity, not a
+     * coincidence. Fallback keeps previously scraped values when the CVM statement
+     * is missing or the company reports a loss (a loss makes P/L meaningless, and
+     * the engine disqualifies it anyway).
      */
     private data class StatementBasis(
         val pe: Double?,
@@ -243,10 +260,18 @@ class AssetRepository(
         marketCap: Double?,
         raw: CvmCompanyRaw,
         earnings: CvmEarnings,
+        ttm: TtmEarnings.Result,
     ): StatementBasis {
-        val income = raw.latestNetIncome ?: earnings.netIncomeByYear.maxByOrNull { it.key }?.value
+        val annual = raw.latestNetIncome
+            ?: earnings.netIncomeByYear.maxByOrNull { it.key }?.value
         val equity = raw.equityControllers
         val cap = marketCap
+
+        // The trailing twelve months is the only window that pairs today's market
+        // cap with the last four reported quarters. A closed fiscal year alone is
+        // not enough: right after the TTM refactor a stale merged balance made the
+        // app divide today's cap by the profit of FY2021, inflating P/L 2x-4x.
+        var income = ttm.ttmCurrent?.takeIf { it > 0.0 } ?: annual
 
         if (income == null || income <= 0.0 || equity == null || equity <= 0.0 ||
             cap == null || cap <= 0.0
@@ -256,9 +281,46 @@ class AssetRepository(
             return StatementBasis(prev.pe, prev.pb, prev.roe, prev.equity, repairedIncome)
         }
 
+        // Sanity gate: a TTM three to four times away from the last closed fiscal
+        // year is a partial sum or a series that changed basis, not growth. In that
+        // case the multiples are rebuilt on the audited annual figure.
+        if (ttm.quarterly && annual != null && annual > 0.0) {
+            val ratio = income / annual
+            if (ratio < 0.25 || ratio > 4.0) {
+                SyncEventLog.log(
+                    "B3 ${prev.ticker}: TTM ${fmt(income)} fora da faixa do ano fiscal " +
+                        "${fmt(annual)} (${(ratio * 100).toInt()}%) — múltiplos na base anual",
+                )
+                income = annual
+            }
+        }
+
+        // Same income for P/L and ROE, same equity for P/VP and ROE, so the
+        // accounting identity `P/L = P/VP / ROE` holds by construction instead of
+        // depending on three independently scraped numbers.
         val pe = cap / income
         val pb = cap / equity
         val roe = income / equity
+
+        // Guard the identity itself: if a future code path mixes bases, the three
+        // multiples would silently disagree again.
+        val identityPe = if (roe > 0.0) pb / roe else null
+        if (identityPe != null && kotlin.math.abs(identityPe / pe - 1.0) > 0.25) {
+            SyncEventLog.log(
+                "B3 ${prev.ticker}: P/L ${fmt(pe)} não bate com P/VP ${fmt(pb)} / ROE " +
+                    "${fmt(roe * 100)}% (esperado ${fmt(identityPe)}) — base inconsistente",
+            )
+        }
+
+        // A CNPJ mismatch (or a stale merge) shows up as a balance from a year that
+        // is not the newest year of the series.
+        val newestYear = raw.netIncomeByYear.keys.maxOrNull()
+        if (raw.latestYear != null && newestYear != null && raw.latestYear < newestYear) {
+            SyncEventLog.log(
+                "B3 ${prev.ticker}: base contábil de ${raw.latestYear} mas série vai até " +
+                    "$newestYear — reingestão recomendada",
+            )
+        }
 
         // The scraped multiples came from a different basis (consolidated, other
         // date). Log when the rebase is material so a wrong CNPJ match is visible.
@@ -268,12 +330,33 @@ class AssetRepository(
             if (shift > 0.40) {
                 SyncEventLog.log(
                     "B3 ${prev.ticker}: P/L rebaseado ${fmt(previousPe)} → ${fmt(pe)} " +
-                        "(${raw.basis.label}, lucro ${raw.latestYear ?: "?"})",
+                        "(${raw.basis.label}, ${ttm.latestQuarter ?: "FY?"})",
                 )
             }
         }
 
         return StatementBasis(pe = pe, pb = pb, roe = roe, equity = equity, netIncome = income)
+    }
+
+    /**
+     * Market cap to use for the multiples, repairing the Unit multiplier.
+     *
+     * A Unit certificate (`BPAC11` = 1 ON + 2 PN) is quoted per certificate while
+     * the share count is per individual share, so a cap persisted by an older
+     * version can be 2x/3x/5x too high. Recomputing from the quoted price and the
+     * individual share count is deterministic and idempotent.
+     */
+    private fun effectiveMarketCap(
+        ticker: String,
+        price: Double?,
+        shares: Double?,
+        stored: Double?,
+    ): Double? {
+        // A published market cap is company-wide and already accounts for the
+        // Unit composition, so it always wins.
+        if (stored != null && stored > 0.0) return stored
+        if (!Units.isUnitTicker(ticker)) return stored
+        return Units.marketCap(ticker, price, shares)
     }
 
     private fun fmt(value: Double): String = "%.2f".format(value)
@@ -334,27 +417,66 @@ class AssetRepository(
      * JSON only holds numbers, with no way to know which shareholder group they
      * belong to, so they must be re-ingested.
      *
+     * Finally it repairs the multiples themselves. Rows written while the CVM
+     * merge picked the OLDEST fiscal year held "today's market cap over FY2021
+     * profit"; as long as the twelve-month profit and the equity are on disk, P/L,
+     * P/VP and ROE can be rebuilt from them without downloading anything again.
+     * When the stored profit clearly belongs to another fiscal year, the row is
+     * invalidated so the CVM worker rebuilds the series.
+     *
      * @return number of fundamentals re-scored.
      */
     suspend fun rescoreAll(): Int {
         val assets = assetDao.getAll().associateBy { it.ticker }
         val all = fundamentalsDao.getAll()
         var rescored = 0
+        val stale = mutableListOf<String>()
 
         for (prev in all) {
             val asset = assets[prev.ticker] ?: continue
+            val market = Market.fromCode(asset.market)
             // Momentum is derived from data already on disk, so a rule change is
             // picked up without downloading anything again.
             val ttm = ttmSummary(prev.quarterlyJson, prev.earningsHistoryJson)
+            val cap = effectiveMarketCap(
+                ticker = prev.ticker,
+                price = asset.price,
+                shares = prev.sharesOutstanding,
+                stored = asset.marketCap,
+            )
+
+            // A profit that cannot belong to the newest fiscal year on file means
+            // the balance came from a stale package: report it and rebuild.
+            val newestAnnual = decodeAnnual(prev.earningsHistoryJson)
+                .maxByOrNull { it.key }?.value
+            val storedIncome = prev.netIncome12m
+            if (market == Market.BR && newestAnnual != null && newestAnnual > 0.0 &&
+                storedIncome != null && storedIncome > 0.0
+            ) {
+                val ratio = storedIncome / newestAnnual
+                if (ratio < 0.5 || ratio > 2.0) stale += prev.ticker
+            }
+
+            val income = ttm.ttmCurrent?.takeIf { it > 0.0 }
+                ?: storedIncome
+            val equity = prev.equity
+            // Rebuild the three multiples from one base: market cap over the last
+            // twelve months, and the same equity for P/VP and ROE.
+            val repairable = market == Market.BR && income != null && income > 0.0 &&
+                equity != null && equity > 0.0 && cap != null && cap > 0.0
+            val pe = if (repairable) cap!! / income!! else prev.pe
+            val pb = if (repairable) cap!! / equity!! else prev.pb
+            val roe = if (repairable) income!! / equity!! else prev.roe
+
             val financials = Financials(
                 ticker = prev.ticker,
-                market = Market.fromCode(asset.market),
+                market = market,
                 sector = asset.sector,
                 subsector = asset.subsector,
                 price = asset.price ?: 0.0,
-                pe = prev.pe,
-                pb = prev.pb,
-                roe = prev.roe,
+                pe = pe,
+                pb = pb,
+                roe = roe,
                 roic = prev.roic,
                 dividendYield = prev.dividendYield,
                 cagr5y = prev.cagr5y,
@@ -364,15 +486,19 @@ class AssetRepository(
                 netDebt = prev.netDebt,
                 totalDebt = null,
                 cashAndEquivalents = null,
-                equity = prev.equity,
-                netIncome12m = prev.netIncome12m,
+                equity = equity,
+                netIncome12m = income,
                 sharesOutstanding = prev.sharesOutstanding,
-                marketCap = asset.marketCap,
+                marketCap = cap,
                 liquidity = prev.liquidity,
             )
             val score = engine.score(financials)
             fundamentalsDao.upsert(
                 prev.copy(
+                    pe = pe,
+                    pb = pb,
+                    roe = roe,
+                    netIncome12m = income,
                     earningsYoy = ttm.yoy,
                     ttmNetIncome = ttm.ttmCurrent,
                     ttmPrevious = ttm.ttmPrevious,
@@ -388,6 +514,13 @@ class AssetRepository(
             rescored++
         }
 
+        if (stale.isNotEmpty()) {
+            fundamentalsDao.resetEarnings(stale)
+            SyncEventLog.log(
+                "Motor de score: ${stale.size} ativo(s) com base contábil defasada — " +
+                    "série da CVM marcada para reingestão",
+            )
+        }
         fundamentalsDao.resetPreBasisEarnings()
         return rescored
     }
@@ -589,11 +722,18 @@ class AssetRepository(
         val prev = fundamentalsDao.getByTicker(ticker)
 
         val price = asset.price
-        val marketCap = details.marketCap ?: asset.marketCap
-        val shares = details.shares ?: when {
-            price != null && price > 0.0 && marketCap != null -> marketCap / price
-            else -> prev?.sharesOutstanding
-        }
+        // Unit certificates are quoted per certificate (1 ON + 2 PN for BPAC11)
+        // while the share count is per individual share. `individualShares` settles
+        // which convention the source used, so the cap and the count stored here
+        // agree with each other for every reader.
+        val normalizedShares =
+            Units.individualShares(ticker, price, details.marketCap, details.shares)
+        val marketCap = details.marketCap
+            ?: Units.marketCap(ticker, price, normalizedShares)
+            ?: asset.marketCap
+        val shares = normalizedShares
+            ?: Units.sharesFromMarketCap(ticker, details.marketCap, price)
+            ?: prev?.sharesOutstanding
 
         // Fundamentus' "Lucro Líquido" cell is a period figure for some companies
         // (a single quarter), which made P/L and the income disagree by 3–4x.
@@ -799,7 +939,25 @@ class AssetRepository(
         val prev = fundamentalsDao.getByTicker(ticker)
 
         val shares = prev?.sharesOutstanding
-        val marketCap = if (shares != null) price * shares else asset.marketCap
+
+        // Name an unmapped Unit instead of silently inflating its cap 2x-5x.
+        Units.detectMultiplier(ticker, price, shares, asset.marketCap)?.let { factor ->
+            SyncEventLog.log(
+                "B3 $ticker: valor de mercado $factor vezes o informado — possível " +
+                    "Unit ausente de Units.MULTIPLIER",
+            )
+        }
+
+        val marketCap = when {
+            // A Unit's cap comes from the published company value; re-scaling it by
+            // the price move is exact, while rebuilding it from a share count that
+            // may be expressed per certificate is not.
+            Units.isUnitTicker(ticker) && asset.marketCap != null &&
+                asset.price != null && asset.price > 0.0 ->
+                asset.marketCap * (price / asset.price)
+
+            else -> Units.marketCap(ticker, price, shares) ?: asset.marketCap
+        }
         val netIncome = prev?.netIncome12m
         val equity = prev?.equity
 

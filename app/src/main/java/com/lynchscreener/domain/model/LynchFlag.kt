@@ -31,7 +31,14 @@ enum class LynchFlag(val code: String, val label: String) {
      * asset sale, a one-off reversal. The growth is real in the accounting sense,
      * but using it to build a PEGY would flatter the company.
      */
-    ATYPICAL_PROFIT("ATYPICAL_PROFIT", "Lucro atípico");
+    ATYPICAL_PROFIT("ATYPICAL_PROFIT", "Lucro atípico"),
+
+    /**
+     * The series itself cannot be trusted: a ticker change, a merger/split the
+     * source did not restate, or a dividend window that does not match the price.
+     * Everything derived from it (P/L, DY, YoY) describes different periods.
+     */
+    INCOMPLETE_DATA("INCOMPLETE_DATA", "Dados incompletos");
 
     companion object {
         /** Decodes the comma-separated codes stored in `fundamentals.alertFlags`. */

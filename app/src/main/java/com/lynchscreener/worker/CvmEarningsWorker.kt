@@ -98,12 +98,43 @@ class CvmEarningsWorker(
                     target.netIncome + company.netIncomeByYear.mapKeys { it.key.toString() }
                 }
                 val mergedQuarters = target.quarters + company.quarterlyNetIncome
+
+                // Packages arrive NEWEST FIRST, so a blind `incoming ?: previous`
+                // lets DFP 2021 replace the FY2025 equity and move `latestYear`
+                // back five years. The consequence was a market cap from today
+                // divided by the profit of 2021 — a P/L inflated 2x to 4x for
+                // every company that grew in the meantime (TOTS3, RDOR3, BMOB3).
+                // Only accept the incoming balance when it is strictly newer.
+                val incomingYear = company.latestYear
+                val previousYear = target.latestYear
+                val incomingIsNewer = incomingYear != null &&
+                    (previousYear == null || incomingYear >= previousYear)
+                val hasIncomingEquity = company.equityControllers != null
+                val equity = if (incomingIsNewer && hasIncomingEquity) {
+                    company.equityControllers
+                } else {
+                    target.equity
+                }
+                val latestYear = if (incomingIsNewer && hasIncomingEquity) {
+                    incomingYear
+                } else {
+                    previousYear ?: incomingYear
+                }
+                // An ITR package carries no annual series, so it cannot decide the
+                // shareholder basis either (it would mark every company as
+                // CONSOLIDATED by default).
+                val basis = if (company.netIncomeByYear.isEmpty()) {
+                    target.basis
+                } else {
+                    company.basis.name
+                }
+
                 partial[cnpj] = target.copy(
                     netIncome = mergedAnnual,
                     quarters = mergedQuarters,
-                    basis = company.basis.name,
-                    equity = company.equityControllers ?: target.equity,
-                    latestYear = company.latestYear ?: target.latestYear,
+                    basis = basis,
+                    equity = equity,
+                    latestYear = latestYear,
                 )
             }
 

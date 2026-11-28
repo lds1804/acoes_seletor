@@ -33,6 +33,20 @@ android {
         }
     }
 
+    signingConfigs {
+        // The CI runner generates a brand new debug keystore on every run, so each
+        // APK came out with a different signature and `adb install -r` failed with
+        // INSTALL_FAILED_UPDATE_INCOMPATIBLE — forcing an uninstall that wipes the
+        // Room database and the sync state on every update. This keystore is
+        // committed on purpose: it is a DEBUG key, not a distribution one.
+        getByName("debug") {
+            storeFile = rootProject.file("keystore/debug.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

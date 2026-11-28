@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -41,7 +42,7 @@ private fun compactAmount(value: Double): String {
     val (divisor, suffix) = when {
         a >= 1_000_000_000.0 -> 1_000_000_000.0 to " bi"
         a >= 1_000_000.0 -> 1_000_000.0 to " mi"
-        a >= 1_000.0 -> 1_000.0 to " mil"
+        a >= 1_000.0 -> 1_000_000.0 to " mil"
         else -> 1.0 to ""
     }
     val scaled = value / divisor
@@ -54,9 +55,8 @@ private fun compactAmount(value: Double): String {
 }
 
 /**
- * Crisp architectural column chart of annual net income.
- * Uses subtle 6dp rounded corners instead of pill-radius so short bars never
- * turn into circles/blobs.
+ * Editorial financial column chart with subtle dashed reference gridlines and
+ * spotlight emphasis on the most recent fiscal year.
  */
 @Composable
 fun EarningsHistoryChart(
@@ -67,20 +67,34 @@ fun EarningsHistoryChart(
     val colors = LocalLynchColors.current
     val maxAbs = years.maxOf { abs(it.value) }.coerceAtLeast(1.0)
     val hasNegative = years.any { it.value < 0 }
+    val lastIdx = years.lastIndex
 
     Column(modifier.fillMaxWidth()) {
         Canvas(
             Modifier
                 .fillMaxWidth()
-                .height(104.dp),
+                .height(112.dp),
         ) {
             val slot = size.width / years.size
             val barWidth = (slot * 0.56f).coerceAtMost(38.dp.toPx())
             val baseline = if (hasNegative) size.height * 0.68f else size.height - 2.dp.toPx()
-            val amplitude = if (hasNegative) size.height * 0.64f else size.height * 0.92f
+            val amplitude = if (hasNegative) size.height * 0.64f else size.height * 0.90f
             val corner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
 
-            // Subtle baseline rule
+            // Subtle reference gridlines (50% and 100%)
+            for (step in listOf(0.5f, 1.0f)) {
+                val gy = baseline - amplitude * step
+                drawLine(
+                    color = colors.borderSubtle.copy(alpha = 0.55f),
+                    start = Offset(0f, gy),
+                    end = Offset(size.width, gy),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dash,
+                )
+            }
+
+            // Solid zero baseline
             drawLine(
                 color = colors.borderSubtle,
                 start = Offset(0f, baseline),
@@ -93,16 +107,21 @@ fun EarningsHistoryChart(
                 val h = (amplitude * ratio).coerceAtLeast(4.dp.toPx())
                 val left = i * slot + (slot - barWidth) / 2f
                 val loss = point.value < 0
+                val isLatest = i == lastIdx
                 val top = if (loss) baseline else baseline - h
-                val brush = if (loss) {
-                    Brush.verticalGradient(
-                        listOf(colors.negative.copy(alpha = 0.90f), colors.negative.copy(alpha = 0.45f)),
+                val brush = when {
+                    loss -> Brush.verticalGradient(
+                        listOf(colors.negative, colors.negative.copy(alpha = 0.45f)),
                         startY = top,
                         endY = top + h,
                     )
-                } else {
-                    Brush.verticalGradient(
-                        listOf(colors.accentPrimary, colors.accentPrimary.copy(alpha = 0.40f)),
+                    isLatest -> Brush.verticalGradient(
+                        listOf(colors.accentPrimary, colors.accentPrimary.copy(alpha = 0.55f)),
+                        startY = top,
+                        endY = top + h,
+                    )
+                    else -> Brush.verticalGradient(
+                        listOf(colors.accentPrimary.copy(alpha = 0.72f), colors.accentPrimary.copy(alpha = 0.25f)),
                         startY = top,
                         endY = top + h,
                     )
@@ -116,10 +135,11 @@ fun EarningsHistoryChart(
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            years.forEach { point ->
+            years.forEachIndexed { i, point ->
+                val isLatest = i == lastIdx
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.weight(1f),
@@ -128,8 +148,12 @@ fun EarningsHistoryChart(
                         text = compactAmount(point.value),
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 9.5.sp,
-                        color = if (point.value < 0) colors.negative else colors.textSecondary,
-                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            point.value < 0 -> colors.negative
+                            isLatest -> colors.textPrimary
+                            else -> colors.textSecondary
+                        },
+                        fontWeight = if (isLatest) FontWeight.Bold else FontWeight.SemiBold,
                         maxLines = 1,
                         textAlign = TextAlign.Center,
                     )
@@ -137,7 +161,8 @@ fun EarningsHistoryChart(
                         text = point.year.toString(),
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 10.sp,
-                        color = colors.textMuted,
+                        color = if (isLatest) colors.accentPrimary else colors.textMuted,
+                        fontWeight = if (isLatest) FontWeight.Bold else FontWeight.Medium,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -160,7 +185,7 @@ fun EarningsCagrSeal(cagr: Double?, consistent: Boolean?, modifier: Modifier = M
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(tone.copy(alpha = 0.13f))
+            .background(tone.copy(alpha = 0.14f))
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(tone))
@@ -169,7 +194,7 @@ fun EarningsCagrSeal(cagr: Double?, consistent: Boolean?, modifier: Modifier = M
             text = if (cagr != null) Formatters.percent(cagr) + " a.a." else "sem série",
             style = MaterialTheme.typography.labelSmall,
             color = tone,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
         )
     }
 }

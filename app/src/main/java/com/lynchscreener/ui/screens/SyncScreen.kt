@@ -53,6 +53,7 @@ import com.lynchscreener.data.repository.ThemeMode
 import com.lynchscreener.ui.components.PulsingDot
 import com.lynchscreener.ui.components.SegmentedPill
 import com.lynchscreener.ui.components.SmoothProgressBar
+import com.lynchscreener.ui.components.ambientTopGlow
 import com.lynchscreener.ui.sync.SyncViewModel
 import com.lynchscreener.ui.theme.LocalLynchColors
 import com.lynchscreener.worker.DeviceConditions
@@ -69,6 +70,7 @@ fun SyncScreen(viewModel: SyncViewModel) {
         Modifier
             .fillMaxSize()
             .background(colors.background)
+            .ambientTopGlow()
             .statusBarsPadding(),
     ) {
         Row(

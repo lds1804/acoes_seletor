@@ -44,7 +44,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +64,7 @@ import com.lynchscreener.ui.components.IndicatorLabel
 import com.lynchscreener.ui.components.LynchScoreRing
 import com.lynchscreener.ui.components.MiniSeal
 import com.lynchscreener.ui.components.SmoothProgressBar
+import com.lynchscreener.ui.components.ambientTopGlow
 import com.lynchscreener.ui.components.sectorIcon
 import com.lynchscreener.ui.detail.DetailUiState
 import com.lynchscreener.ui.detail.DetailViewModel
@@ -80,6 +86,7 @@ fun StockDetailScreen(viewModel: DetailViewModel, onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .background(colors.background)
+            .ambientTopGlow()
             .statusBarsPadding(),
     ) {
         Row(
@@ -189,12 +196,25 @@ private fun SpinningRefresh(color: androidx.compose.ui.graphics.Color) {
 private fun HeroCard(company: RankedCompany, market: Market, state: DetailUiState) {
     val colors = LocalLynchColors.current
     val flags = company.flags
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = colors.surfaceCard,
+    val ringColor = scoreColor(company.lynchScore, colors)
+    val heroShape = RoundedCornerShape(20.dp)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, colors.borderSubtle, RoundedCornerShape(18.dp)),
+            .clip(heroShape)
+            .background(colors.surfaceCard)
+            .drawBehind {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(ringColor.copy(alpha = 0.14f), Color.Transparent),
+                        center = Offset(size.width * 0.85f, size.height * 0.28f),
+                        radius = size.width * 0.65f,
+                    ),
+                    radius = size.width * 0.65f,
+                    center = Offset(size.width * 0.85f, size.height * 0.28f),
+                )
+            }
+            .border(1.dp, ringColor.copy(alpha = 0.28f), heroShape),
     ) {
         Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.Top) {

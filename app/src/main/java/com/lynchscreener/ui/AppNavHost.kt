@@ -98,7 +98,17 @@ fun AppNavHost(container: AppContainer) {
                                     }
                                 },
                                 icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) },
+                                label = {
+                                    Text(
+                                        tab.label,
+                                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (currentRoute == tab.route) {
+                                            androidx.compose.ui.text.font.FontWeight.Bold
+                                        } else {
+                                            androidx.compose.ui.text.font.FontWeight.Medium
+                                        },
+                                    )
+                                },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = colors.accentPrimary,
                                     selectedTextColor = colors.textPrimary,

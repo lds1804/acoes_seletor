@@ -21,8 +21,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -179,5 +182,56 @@ fun LynchFilterPill(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
         )
+    }
+}
+
+/**
+ * Subtle top radial ambient glow that gives screens depth without extra GPU layers.
+ */
+@Composable
+fun Modifier.ambientTopGlow(): Modifier {
+    val accent = LocalLynchColors.current.accentPrimary
+    return this.drawBehind {
+        val radius = size.width * 0.85f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(accent.copy(alpha = 0.08f), Color.Transparent),
+                center = Offset(size.width * 0.18f, -size.height * 0.04f),
+                radius = radius,
+            ),
+            radius = radius,
+            center = Offset(size.width * 0.18f, -size.height * 0.04f),
+        )
+    }
+}
+
+/**
+ * Minimalist geometric brand emblem (emerald gradient squircle + rising bars).
+ */
+@Composable
+fun BrandMark(modifier: Modifier = Modifier) {
+    val colors = LocalLynchColors.current
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(30.dp)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(colors.accentPrimary, colors.accentPrimary.copy(alpha = 0.55f)),
+                ),
+            ),
+    ) {
+        Canvas(Modifier.size(15.dp)) {
+            val w = size.width
+            val h = size.height
+            val barW = w * 0.22f
+            val r = CornerRadius(barW / 2f, barW / 2f)
+            val c = colors.onAccent
+            drawRoundRect(c.copy(alpha = 0.7f), Offset(0f, h * 0.55f), Size(barW, h * 0.45f), r)
+            drawRoundRect(c.copy(alpha = 0.85f), Offset(w * 0.39f, h * 0.30f), Size(barW, h * 0.70f), r)
+            drawRoundRect(c, Offset(w * 0.78f, 0f), Size(barW, h), r)
+        }
     }
 }

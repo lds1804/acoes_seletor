@@ -70,10 +70,12 @@ import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RankingItem
 import com.lynchscreener.domain.model.SectorStats
 import com.lynchscreener.ui.components.LynchFilterPill
+import com.lynchscreener.ui.components.BrandMark
 import com.lynchscreener.ui.components.PulsingDot
 import com.lynchscreener.ui.components.SearchField
 import com.lynchscreener.ui.components.SegmentedPill
 import com.lynchscreener.ui.components.StockRankCard
+import com.lynchscreener.ui.components.ambientTopGlow
 import com.lynchscreener.ui.components.sectorIcon
 import com.lynchscreener.ui.components.shimmerEffect
 import com.lynchscreener.ui.format.Formatters
@@ -155,16 +157,19 @@ fun RankingScreen(
         Modifier
             .fillMaxSize()
             .background(colors.background)
+            .ambientTopGlow()
             .statusBarsPadding(),
     ) {
         // Compact 2-row header (reclaims ~100dp of screen space)
         Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                BrandMark()
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "Lynch Screener",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary,
                             fontWeight = FontWeight.Bold,
                         )
@@ -179,7 +184,7 @@ fun RankingScreen(
                     }
                     val sortSuffix = if (state.sortBy != SortBy.SCORE) " · ${state.sortBy.label}" else ""
                     Text(
-                        text = "${displayItems.size} ativos$sortSuffix",
+                        text = "${displayItems.size} ativos analisados$sortSuffix",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textMuted,
                     )

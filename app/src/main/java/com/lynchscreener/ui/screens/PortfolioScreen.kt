@@ -64,6 +64,7 @@ import com.lynchscreener.ui.components.LynchScoreRing
 import com.lynchscreener.ui.components.MiniSeal
 import com.lynchscreener.ui.components.SegmentedPill
 import com.lynchscreener.ui.components.SmoothProgressBar
+import com.lynchscreener.ui.components.ambientTopGlow
 import com.lynchscreener.ui.format.Formatters
 import com.lynchscreener.ui.portfolio.PortfolioItem
 import com.lynchscreener.ui.portfolio.PortfolioSummary
@@ -86,9 +87,10 @@ fun PortfolioScreen(
         Modifier
             .fillMaxSize()
             .background(colors.background)
+            .ambientTopGlow()
             .statusBarsPadding(),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -103,32 +105,28 @@ fun PortfolioScreen(
                         color = colors.textMuted,
                     )
                 }
+                SegmentedPill(
+                    options = listOf("B3", "S&P 500"),
+                    selectedIndex = if (state.market == Market.BR) 0 else 1,
+                    onSelect = { viewModel.setMarket(if (it == 0) Market.BR else Market.US) },
+                    modifier = Modifier.width(156.dp).height(36.dp),
+                )
                 if (state.items.isNotEmpty()) {
-                    Button(
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(
                         onClick = {
                             editingItem = null
                             showSheet = true
                         },
-                        shape = RoundedCornerShape(11.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accentPrimary,
-                            contentColor = colors.onAccent,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.accentPrimary),
                     ) {
-                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Posição", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.Add, "Nova posição", tint = colors.onAccent, modifier = Modifier.size(20.dp))
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            SegmentedPill(
-                options = listOf("Brasil · B3", "EUA · S&P 500"),
-                selectedIndex = if (state.market == Market.BR) 0 else 1,
-                onSelect = { viewModel.setMarket(if (it == 0) Market.BR else Market.US) },
-                modifier = Modifier.fillMaxWidth().height(38.dp),
-            )
         }
 
         if (state.items.isEmpty()) {
@@ -412,15 +410,44 @@ private fun EmptyPortfolioState(market: Market, onAdd: () -> Unit) {
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(20.dp))
+
+        // Feature preview card so the empty state feels tangible and informative
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.surfaceCard)
+                .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MiniSeal("Peso-alvo", colors.accentPrimary)
+                Spacer(Modifier.width(8.dp))
+                Text("Saiba onde aportar para rebalancear", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MiniSeal("Gatilho P/L & P/VP", colors.scoreGood)
+                Spacer(Modifier.width(8.dp))
+                Text("Alerta visual quando o múltiplo esticar", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MiniSeal("Proteção Value Trap", colors.scoreNeutral)
+                Spacer(Modifier.width(8.dp))
+                Text("Aviso automático se os lucros deteriorarem", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            }
+        }
+
+        Spacer(Modifier.height(22.dp))
         Button(
             onClick = onAdd,
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = colors.accentPrimary, contentColor = colors.onAccent),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 11.dp),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
         ) {
             Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Adicionar posição", fontWeight = FontWeight.Bold)
+            Text("Adicionar primeira posição", fontWeight = FontWeight.Bold)
         }
     }
 }

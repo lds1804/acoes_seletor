@@ -1,4 +1,14 @@
 <resources>
-    <!-- Minimal host theme. The real Material 3 theme lives in Compose (Etapa 3). -->
-    <style name="Theme.LynchScreener" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Minimal host theme. The real Material 3 theme lives in Compose. -->
+    <style name="Theme.LynchScreener" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#090C10</item>
+    </style>
+
+    <!-- Animated splash icon theme (Android 12+ native + backport via core-splashscreen). -->
+    <style name="Theme.LynchScreener.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#090C10</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_animated</item>
+        <item name="windowSplashScreenAnimationDuration">750</item>
+        <item name="postSplashScreenTheme">@style/Theme.LynchScreener</item>
+    </style>
 </resources>

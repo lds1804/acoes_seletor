@@ -1,23 +1,98 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
     <!--
-        Launcher icon foreground: ascending chart bars + an upward arrow.
-        Kept inside the adaptive-icon safe zone (~66%).
+        Lynch Screener foreground emblem (kept inside radius 24 of 54,54 — well
+        within Android's 66dp circular adaptive-icon safe zone).
+        Motif: Lynch Score gauge arc + 3 ascending GARP earnings bars + golden tenbagger spark.
     -->
+
+    <!-- Inner elevated dial disc -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M38,76 L38,66 L43,66 L43,76 Z" />
+        android:pathData="M54,29.5 a24.5,24.5 0 1,1 0,49 a24.5,24.5 0 1,1 0,-49 z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#2E34D399">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="34"
+                android:startY="32"
+                android:endX="74"
+                android:endY="76"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#D9131D28" />
+                <item android:offset="1.0" android:color="#F2090D12" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 260° gauge track (140° -> 40°) -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M48,76 L48,56 L53,56 L53,76 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M39.06,66.53 A19.5,19.5 0 1,1 68.94,66.53"
+        android:strokeWidth="3.8"
+        android:strokeColor="#2994A3B8"
+        android:strokeLineCap="round" />
+
+    <!-- Active emerald Lynch Score arc (82% sweep) -->
     <path
-        android:fillColor="#FF80D4DA"
-        android:pathData="M58,76 L58,46 L63,46 L63,76 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M39.06,66.53 A19.5,19.5 0 1,1 68.94,66.53"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:trimPathEnd="0.82">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="36"
+                android:startY="66"
+                android:endX="73"
+                android:endY="42"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF059669" />
+                <item android:offset="0.55" android:color="#FF10B981" />
+                <item android:offset="1.0" android:color="#FF6EE7B7" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Glowing tip indicator on the score arc -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M65,26 L57,40 L73,40 Z" />
+        android:fillColor="#FFA7F3D0"
+        android:pathData="M73.36,49.29 a2.4,2.4 0 1,1 0,4.8 a2.4,2.4 0 1,1 0,-4.8 z" />
+
+    <!-- Bar 1 (left) -->
+    <path
+        android:fillColor="#FF34D399"
+        android:fillAlpha="0.78"
+        android:pathData="M44.6,56.2 A2.2,2.2 0 0,1 49.0,56.2 L49.0,60.8 A2.2,2.2 0 0,1 44.6,60.8 Z" />
+
+    <!-- Bar 2 (middle) -->
+    <path
+        android:fillColor="#FF6EE7B7"
+        android:fillAlpha="0.92"
+        android:pathData="M51.8,50.2 A2.2,2.2 0 0,1 56.2,50.2 L56.2,60.8 A2.2,2.2 0 0,1 51.8,60.8 Z" />
+
+    <!-- Bar 3 (right, brightest compounder bar) -->
+    <path android:pathData="M59.0,44.2 A2.2,2.2 0 0,1 63.4,44.2 L63.4,60.8 A2.2,2.2 0 0,1 59.0,60.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="61.2"
+                android:startY="42.0"
+                android:endX="61.2"
+                android:endY="63.0"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="1.0" android:color="#FF6EE7B7" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Golden "tenbagger" 4-point spark star -->
+    <path
+        android:fillColor="#FFFBBF24"
+        android:pathData="M46.8,42.0 L47.7,44.6 L50.3,45.5 L47.7,46.4 L46.8,49.0 L45.9,46.4 L43.3,45.5 L45.9,44.6 Z" />
 </vector>

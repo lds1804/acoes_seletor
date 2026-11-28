@@ -14,8 +14,8 @@ android {
         applicationId = "com.lynchscreener"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val secContact = (project.findProperty("sec.contact") as? String)
@@ -88,6 +88,7 @@ ksp {
 dependencies {
     // Core + coroutines
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.kotlinx.coroutines.android)
 
     // Lifecycle / ViewModel (StateFlow)

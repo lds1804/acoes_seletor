@@ -1,9 +1,13 @@
 package com.lynchscreener.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +22,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,13 +34,24 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lynchscreener.ui.theme.LocalLynchColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Uppercase muted label for indicator names (P/L, P/VP, ROE, DY, PEGY). */
 @Composable
@@ -206,32 +224,164 @@ fun Modifier.ambientTopGlow(): Modifier {
 }
 
 /**
- * Minimalist geometric brand emblem (emerald gradient squircle + rising bars).
+ * Animated app emblem matching the adaptive launcher & splash icon:
+ * obsidian-emerald squircle + sweeping Lynch Score gauge + 3 ascending GARP bars
+ * + golden tenbagger spark. Runs a finite one-shot entrance animation (0 FPS idle)
+ * and replays on tap.
  */
 @Composable
 fun BrandMark(modifier: Modifier = Modifier) {
     val colors = LocalLynchColors.current
-    val shape = RoundedCornerShape(9.dp)
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val progress = remember { Animatable(0f) }
+    val sparkPath = remember { Path() }
+
+    LaunchedEffect(Unit) {
+        delay(220L)
+        progress.animateTo(1f, tween(durationMillis = 820, easing = FastOutSlowInEasing))
+    }
+
+    val shape = RoundedCornerShape(11.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(30.dp)
+            .size(36.dp)
             .clip(shape)
             .background(
                 Brush.linearGradient(
-                    listOf(colors.accentPrimary, colors.accentPrimary.copy(alpha = 0.55f)),
+                    listOf(Color(0xFF0E1B24), Color(0xFF0A241E)),
                 ),
+            )
+            .border(1.dp, colors.accentPrimary.copy(alpha = 0.38f), shape)
+            .semantics { contentDescription = "Ícone animado Lynch Screener" }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Image,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scope.launch {
+                        progress.snapTo(0f)
+                        progress.animateTo(1f, tween(durationMillis = 780, easing = FastOutSlowInEasing))
+                    }
+                },
             ),
     ) {
-        Canvas(Modifier.size(15.dp)) {
+        Canvas(Modifier.size(26.dp)) {
+            val p = progress.value
             val w = size.width
             val h = size.height
-            val barW = w * 0.22f
+            val stroke = w * 0.105f
+            val arcInset = stroke / 2f + w * 0.03f
+            val arcTopLeft = Offset(arcInset, arcInset)
+            val arcSize = Size(w - arcInset * 2f, h - arcInset * 2f)
+
+            // Subtle radial emerald glow
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(colors.accentPrimary.copy(alpha = 0.22f), Color.Transparent),
+                    center = center,
+                    radius = w * 0.55f,
+                ),
+                radius = w * 0.55f,
+            )
+
+            // 260° gauge track
+            drawArc(
+                color = Color(0xFF94A3B8).copy(alpha = 0.20f),
+                startAngle = 140f,
+                sweepAngle = 260f,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+
+            // Sweeping emerald score arc
+            val arcProg = ((p - 0.05f) / 0.75f).coerceIn(0f, 1f)
+            if (arcProg > 0f) {
+                drawArc(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFF059669), Color(0xFF10B981), Color(0xFF6EE7B7)),
+                        start = Offset(0f, h),
+                        end = Offset(w, 0f),
+                    ),
+                    startAngle = 140f,
+                    sweepAngle = 214f * arcProg,
+                    useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+            }
+
+            // 3 staggered ascending earnings bars inside the ring
+            val baseline = h * 0.72f
+            val barW = w * 0.115f
             val r = CornerRadius(barW / 2f, barW / 2f)
-            val c = colors.onAccent
-            drawRoundRect(c.copy(alpha = 0.7f), Offset(0f, h * 0.55f), Size(barW, h * 0.45f), r)
-            drawRoundRect(c.copy(alpha = 0.85f), Offset(w * 0.39f, h * 0.30f), Size(barW, h * 0.70f), r)
-            drawRoundRect(c, Offset(w * 0.78f, 0f), Size(barW, h), r)
+
+            val b1 = ((p - 0.12f) / 0.42f).coerceIn(0f, 1f)
+            val b2 = ((p - 0.24f) / 0.44f).coerceIn(0f, 1f)
+            val b3 = ((p - 0.36f) / 0.46f).coerceIn(0f, 1f)
+
+            if (b1 > 0f) {
+                val bh = h * 0.20f * b1
+                drawRoundRect(
+                    color = Color(0xFF34D399).copy(alpha = 0.82f),
+                    topLeft = Offset(w * 0.29f, baseline - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = r,
+                )
+            }
+            if (b2 > 0f) {
+                val bh = h * 0.32f * b2
+                drawRoundRect(
+                    color = Color(0xFF6EE7B7).copy(alpha = 0.92f),
+                    topLeft = Offset(w * 0.442f, baseline - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = r,
+                )
+            }
+            if (b3 > 0f) {
+                val bh = h * 0.44f * b3
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.White, Color(0xFF6EE7B7)),
+                        startY = baseline - bh,
+                        endY = baseline,
+                    ),
+                    topLeft = Offset(w * 0.595f, baseline - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = r,
+                )
+            }
+
+            // Golden tenbagger 4-point spark star
+            val sparkProg = ((p - 0.55f) / 0.45f).coerceIn(0f, 1f)
+            if (sparkProg > 0f) {
+                val cx = w * 0.345f
+                val cy = h * 0.355f
+                val outer = w * 0.088f
+                val inner = outer * 0.30f
+                sparkPath.reset()
+                sparkPath.moveTo(cx, cy - outer)
+                sparkPath.lineTo(cx + inner, cy - inner)
+                sparkPath.lineTo(cx + outer, cy)
+                sparkPath.lineTo(cx + inner, cy + inner)
+                sparkPath.lineTo(cx, cy + outer)
+                sparkPath.lineTo(cx - inner, cy + inner)
+                sparkPath.lineTo(cx - outer, cy)
+                sparkPath.lineTo(cx - inner, cy - inner)
+                sparkPath.close()
+
+                withTransform({
+                    rotate(degrees = (1f - sparkProg) * -55f, pivot = Offset(cx, cy))
+                    scale(scaleX = sparkProg, scaleY = sparkProg, pivot = Offset(cx, cy))
+                }) {
+                    drawPath(path = sparkPath, color = Color(0xFFFBBF24))
+                }
+            }
         }
     }
 }

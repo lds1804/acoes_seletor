@@ -1,0 +1,280 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="108dp"
+            android:height="108dp"
+            android:viewportWidth="108"
+            android:viewportHeight="108">
+
+            <!-- Dial badge + track (fits cleanly inside Android 12+ 72dp circular splash mask) -->
+            <group
+                android:name="badge_group"
+                android:pivotX="54"
+                android:pivotY="54"
+                android:scaleX="0.82"
+                android:scaleY="0.82">
+
+                <path android:pathData="M54,22 a32,32 0 1,1 0,64 a32,32 0 1,1 0,-64 z">
+                    <aapt:attr name="android:fillColor">
+                        <gradient
+                            android:centerX="54"
+                            android:centerY="50"
+                            android:gradientRadius="32"
+                            android:type="radial">
+                            <item android:offset="0.0" android:color="#3810B981" />
+                            <item android:offset="0.7" android:color="#1410B981" />
+                            <item android:offset="1.0" android:color="#0010B981" />
+                        </gradient>
+                    </aapt:attr>
+                </path>
+
+                <path
+                    android:pathData="M54,28.5 a25.5,25.5 0 1,1 0,51 a25.5,25.5 0 1,1 0,-51 z"
+                    android:strokeWidth="1.0"
+                    android:strokeColor="#3834D399">
+                    <aapt:attr name="android:fillColor">
+                        <gradient
+                            android:startX="32"
+                            android:startY="30"
+                            android:endX="76"
+                            android:endY="78"
+                            android:type="linear">
+                            <item android:offset="0.0" android:color="#FF121C27" />
+                            <item android:offset="1.0" android:color="#FF090D12" />
+                        </gradient>
+                    </aapt:attr>
+                </path>
+
+                <path
+                    android:fillColor="#00000000"
+                    android:pathData="M39.06,66.53 A19.5,19.5 0 1,1 68.94,66.53"
+                    android:strokeWidth="3.8"
+                    android:strokeColor="#2994A3B8"
+                    android:strokeLineCap="round" />
+            </group>
+
+            <!-- Sweeping Emerald Lynch Score Arc -->
+            <path
+                android:name="score_arc"
+                android:fillColor="#00000000"
+                android:pathData="M39.06,66.53 A19.5,19.5 0 1,1 68.94,66.53"
+                android:strokeWidth="3.8"
+                android:strokeLineCap="round"
+                android:trimPathEnd="0.0">
+                <aapt:attr name="android:strokeColor">
+                    <gradient
+                        android:startX="36"
+                        android:startY="66"
+                        android:endX="73"
+                        android:endY="42"
+                        android:type="linear">
+                            <item android:offset="0.0" android:color="#FF059669" />
+                            <item android:offset="0.55" android:color="#FF10B981" />
+                            <item android:offset="1.0" android:color="#FF6EE7B7" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+
+            <!-- Bar 1 (springs up from baseline y=63) -->
+            <group
+                android:name="bar1_group"
+                android:pivotX="46.8"
+                android:pivotY="63.0"
+                android:scaleY="0.0">
+                <path
+                    android:fillColor="#FF34D399"
+                    android:fillAlpha="0.80"
+                    android:pathData="M44.6,56.2 A2.2,2.2 0 0,1 49.0,56.2 L49.0,60.8 A2.2,2.2 0 0,1 44.6,60.8 Z" />
+            </group>
+
+            <!-- Bar 2 -->
+            <group
+                android:name="bar2_group"
+                android:pivotX="54.0"
+                android:pivotY="63.0"
+                android:scaleY="0.0">
+                <path
+                    android:fillColor="#FF6EE7B7"
+                    android:fillAlpha="0.92"
+                    android:pathData="M51.8,50.2 A2.2,2.2 0 0,1 56.2,50.2 L56.2,60.8 A2.2,2.2 0 0,1 51.8,60.8 Z" />
+            </group>
+
+            <!-- Bar 3 -->
+            <group
+                android:name="bar3_group"
+                android:pivotX="61.2"
+                android:pivotY="63.0"
+                android:scaleY="0.0">
+                <path android:pathData="M59.0,44.2 A2.2,2.2 0 0,1 63.4,44.2 L63.4,60.8 A2.2,2.2 0 0,1 59.0,60.8 Z">
+                    <aapt:attr name="android:fillColor">
+                        <gradient
+                            android:startX="61.2"
+                            android:startY="42.0"
+                            android:endX="61.2"
+                            android:endY="63.0"
+                            android:type="linear">
+                            <item android:offset="0.0" android:color="#FFFFFFFF" />
+                            <item android:offset="1.0" android:color="#FF6EE7B7" />
+                        </gradient>
+                    </aapt:attr>
+                </path>
+            </group>
+
+            <!-- Golden tenbagger spark star -->
+            <group
+                android:name="spark_group"
+                android:pivotX="46.8"
+                android:pivotY="45.5"
+                android:rotation="-60"
+                android:scaleX="0.0"
+                android:scaleY="0.0">
+                <path
+                    android:fillColor="#FFFBBF24"
+                    android:pathData="M46.8,42.0 L47.7,44.6 L50.3,45.5 L47.7,46.4 L46.8,49.0 L45.9,46.4 L43.3,45.5 L45.9,44.6 Z" />
+            </group>
+
+            <!-- Gauge tip dot -->
+            <group
+                android:name="tip_group"
+                android:pivotX="73.36"
+                android:pivotY="51.69"
+                android:scaleX="0.0"
+                android:scaleY="0.0">
+                <path
+                    android:fillColor="#FFA7F3D0"
+                    android:pathData="M73.36,49.29 a2.4,2.4 0 1,1 0,4.8 a2.4,2.4 0 1,1 0,-4.8 z" />
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <target android:name="badge_group">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="260"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="scaleX"
+                    android:valueFrom="0.82"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="260"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="scaleY"
+                    android:valueFrom="0.82"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="score_arc">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="560"
+                android:interpolator="@android:interpolator/fast_out_slow_in"
+                android:propertyName="trimPathEnd"
+                android:startOffset="60"
+                android:valueFrom="0.0"
+                android:valueTo="0.82"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+
+    <target android:name="bar1_group">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="300"
+                android:interpolator="@android:interpolator/overshoot"
+                android:propertyName="scaleY"
+                android:startOffset="100"
+                android:valueFrom="0.0"
+                android:valueTo="1.0"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+
+    <target android:name="bar2_group">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="320"
+                android:interpolator="@android:interpolator/overshoot"
+                android:propertyName="scaleY"
+                android:startOffset="190"
+                android:valueFrom="0.0"
+                android:valueTo="1.0"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+
+    <target android:name="bar3_group">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="340"
+                android:interpolator="@android:interpolator/overshoot"
+                android:propertyName="scaleY"
+                android:startOffset="280"
+                android:valueFrom="0.0"
+                android:valueTo="1.0"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+
+    <target android:name="spark_group">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="280"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="scaleX"
+                    android:startOffset="420"
+                    android:valueFrom="0.0"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="280"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="scaleY"
+                    android:startOffset="420"
+                    android:valueFrom="0.0"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="280"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="rotation"
+                    android:startOffset="420"
+                    android:valueFrom="-60"
+                    android:valueTo="0"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="tip_group">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="200"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="scaleX"
+                    android:startOffset="500"
+                    android:valueFrom="0.0"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="200"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="scaleY"
+                    android:startOffset="500"
+                    android:valueFrom="0.0"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+</animated-vector>

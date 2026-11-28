@@ -15,12 +15,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.LynchScreener"
-        android:usesCleartextTraffic="true">
-        <!--
-            Note: usesCleartextTraffic=true is temporary while Stooq CSV (http)
-            is an option. Consider a networkSecurityConfig before release.
-        -->
+        android:theme="@style/Theme.LynchScreener">
 
         <activity
             android:name=".MainActivity"

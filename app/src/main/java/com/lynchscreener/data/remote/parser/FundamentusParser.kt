@@ -21,25 +21,49 @@ object FundamentusParser {
         val doc = Jsoup.parse(html)
         val table = doc.selectFirst("table#resultado") ?: doc.selectFirst("table") ?: return emptyList()
 
+        // Resolve column positions from <thead> when available so a Fundamentus
+        // column reorder does not silently shift metrics; fall back to known 0-based order.
+        val headers = table.select("thead th").mapIndexed { idx, th ->
+            th.text().trim().lowercase() to idx
+        }.toMap()
+        fun col(defaultIdx: Int, vararg aliases: String): Int {
+            for (alias in aliases) {
+                headers[alias.lowercase()]?.let { return it }
+            }
+            return defaultIdx
+        }
+
+        val cTicker = col(0, "papel")
+        val cPrice = col(1, "cotação", "cotacao")
+        val cPe = col(2, "p/l")
+        val cPb = col(3, "p/vp")
+        val cDy = col(5, "div.yield", "div. yield")
+        val cEvEbit = col(10, "ev/ebit")
+        val cRoic = col(16, "roic")
+        val cRoe = col(17, "roe")
+        val cLiq = col(18, "liq.2meses", "liq. 2meses")
+        val cDebtEq = col(20, "dív.brut/ patrim.", "div.brut/ patrim.", "dív.líq/patrim.")
+        val cCagr = col(21, "cresc. rec.5a", "cresc.rec.5a")
+
         val rows = mutableListOf<B3TableRow>()
         for (row in table.select("tr")) {
             val cells = row.select("td")
-            if (cells.size < 10) continue
-            val ticker = cells[0].text().trim()
+            if (cells.size <= cLiq) continue
+            val ticker = cells.getOrNull(cTicker)?.text()?.trim().orEmpty()
             if (ticker.isBlank()) continue
 
             rows += B3TableRow(
                 ticker = ticker,
-                price = BrNumber.toDouble(cells[1].text()),
-                pe = BrNumber.toDouble(cells[2].text()),
-                pb = BrNumber.toDouble(cells[3].text()),
-                dividendYield = BrNumber.toFraction(cells[5].text()),
-                roe = BrNumber.toFraction(cells[17].text()),
-                roic = BrNumber.toFraction(cells[16].text()),
-                evEbit = BrNumber.toDouble(cells[10].text()),
-                debtToEquity = BrNumber.toDouble(cells[20].text()),
-                cagr5y = BrNumber.toFraction(cells[21].text()),
-                liquidity = BrNumber.toDouble(cells[18].text()),
+                price = BrNumber.toDouble(cells.getOrNull(cPrice)?.text()),
+                pe = BrNumber.toDouble(cells.getOrNull(cPe)?.text()),
+                pb = BrNumber.toDouble(cells.getOrNull(cPb)?.text()),
+                dividendYield = BrNumber.toFraction(cells.getOrNull(cDy)?.text()),
+                roe = BrNumber.toFraction(cells.getOrNull(cRoe)?.text()),
+                roic = BrNumber.toFraction(cells.getOrNull(cRoic)?.text()),
+                evEbit = BrNumber.toDouble(cells.getOrNull(cEvEbit)?.text()),
+                debtToEquity = BrNumber.toDouble(cells.getOrNull(cDebtEq)?.text()),
+                cagr5y = BrNumber.toFraction(cells.getOrNull(cCagr)?.text()),
+                liquidity = BrNumber.toDouble(cells.getOrNull(cLiq)?.text()),
             )
         }
         return rows

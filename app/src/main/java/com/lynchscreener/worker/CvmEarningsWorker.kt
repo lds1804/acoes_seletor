@@ -8,6 +8,7 @@ import com.lynchscreener.data.remote.HttpConfig
 import com.lynchscreener.data.remote.dto.CvmCompanyRaw
 import com.lynchscreener.data.remote.dto.EarningsBasis
 import com.lynchscreener.data.repository.AssetRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -92,12 +93,15 @@ class CvmEarningsWorker(
             )
             for ((cnpj, company) in packageData) {
                 val target = partial[cnpj] ?: PartialCompany()
+                // Packages arrive NEWEST FIRST, so `target` holds newer filings and
+                // restatements — put `target` on the RIGHT of `+` so older packages
+                // only fill missing years/quarters instead of overwriting restated ones.
                 val mergedAnnual = if (isItr) {
                     target.netIncome
                 } else {
-                    target.netIncome + company.netIncomeByYear.mapKeys { it.key.toString() }
+                    company.netIncomeByYear.mapKeys { it.key.toString() } + target.netIncome
                 }
-                val mergedQuarters = target.quarters + company.quarterlyNetIncome
+                val mergedQuarters = company.quarterlyNetIncome + target.quarters
 
                 // Packages arrive NEWEST FIRST, so a blind `incoming ?: previous`
                 // lets DFP 2021 replace the FY2025 equity and move `latestYear`
@@ -145,13 +149,15 @@ class CvmEarningsWorker(
             if (remaining.isEmpty()) {
                 applyToDatabase(tickers)
             } else {
-                SyncProgress.begin(
-                    label = "CVM · ${if (isItr) "ITR" else "DFP"} $year concluído",
-                    pendingPackages = remaining.size,
-                )
+                // Clear active progress between chained invocations so the UI never
+                // shows an indeterminate "downloading" card while waiting for Wi-Fi.
+                SyncProgress.finish()
                 SyncScheduler.continueCvm(applicationContext)
                 Result.success()
             }
+        } catch (e: CancellationException) {
+            SyncProgress.finish()
+            throw e
         } catch (e: Exception) {
             SyncProgress.finish()
             SyncEventLog.log("CVM: falha — ${e.message ?: e.javaClass.simpleName}")
@@ -228,7 +234,11 @@ class CvmEarningsWorker(
             pendingFile.delete()
             cnpjFile.delete()
             applicationContext.cacheDir.listFiles()
-                ?.filter { it.name.startsWith("dfp_") || it.name.startsWith("fca_") }
+                ?.filter {
+                    it.name.startsWith("dfp_") ||
+                        it.name.startsWith("itr_") ||
+                        it.name.startsWith("fca_")
+                }
                 ?.forEach { it.delete() }
         }
     }

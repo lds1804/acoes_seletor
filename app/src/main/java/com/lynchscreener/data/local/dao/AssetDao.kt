@@ -4,18 +4,39 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import com.lynchscreener.data.local.entity.AssetEntity
+import com.lynchscreener.data.repository.SyncSnapshot
 import com.lynchscreener.domain.model.RankedCompany
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface AssetDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /**
+     * Uses [@Upsert] instead of `REPLACE` so updating an asset NEVER triggers
+     * `ON DELETE CASCADE` on `fundamentals`.
+     */
+    @Upsert
     suspend fun upsert(asset: AssetEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(assets: List<AssetEntity>)
+
+    /** Inserts only new tickers, preserving prices/timestamps of existing ones. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreAll(assets: List<AssetEntity>)
+
+    @Query(
+        """
+        UPDATE assets
+        SET name = COALESCE(:name, name),
+            sector = COALESCE(:sector, sector),
+            cik = COALESCE(:cik, cik)
+        WHERE ticker = :ticker
+        """
+    )
+    suspend fun updateSeedMetadata(ticker: String, name: String?, sector: String?, cik: String?)
 
     @Query("SELECT * FROM assets WHERE ticker = :ticker")
     suspend fun getByTicker(ticker: String): AssetEntity?
@@ -61,6 +82,14 @@ interface AssetDao {
     @Query("UPDATE assets SET syncStatus = :status WHERE ticker = :ticker")
     suspend fun setSyncStatus(ticker: String, status: String)
 
+    /** Recovers tickers left in SYNCING if a worker was killed mid-flight. */
+    @Query("UPDATE assets SET syncStatus = 'PENDING' WHERE syncStatus = 'SYNCING'")
+    suspend fun resetStuckSyncing(): Int
+
+    /** Resets a single ticker back to PENDING only if it is still marked SYNCING. */
+    @Query("UPDATE assets SET syncStatus = 'PENDING' WHERE ticker = :ticker AND syncStatus = 'SYNCING'")
+    suspend fun resetIfSyncing(ticker: String)
+
     @Query("UPDATE assets SET lastError = :error, syncStatus = 'ERROR' WHERE ticker = :ticker")
     suspend fun markError(ticker: String, error: String)
 
@@ -76,6 +105,9 @@ interface AssetDao {
 
     @Query("DELETE FROM assets WHERE market = :market")
     suspend fun deleteByMarket(market: String)
+
+    @Query("DELETE FROM assets WHERE ticker IN (:tickers)")
+    suspend fun deleteByTickers(tickers: List<String>)
 
     @Query("SELECT COUNT(*) FROM assets WHERE market = :market")
     suspend fun countByMarket(market: String): Int
@@ -220,4 +252,53 @@ interface AssetDao {
     /** Tickers currently in ERROR state, for the sync screen error log. */
     @Query("SELECT * FROM assets WHERE syncStatus = 'ERROR' ORDER BY ticker LIMIT 50")
     fun observeErrors(): Flow<List<AssetEntity>>
+
+    /** All ranked companies across both markets (used by Portfolio). */
+    @Query(
+        """
+        SELECT a.ticker AS ticker, a.market AS market, a.name AS name,
+               a.sector AS sector, a.subsector AS subsector,
+               a.price AS price, a.marketCap AS marketCap,
+               f.pe AS pe, f.pb AS pb, f.roe AS roe, f.roic AS roic,
+               f.dividendYield AS dividendYield, f.cagr5y AS cagr5y,
+               f.pegy AS pegy, f.netDebt AS netDebt,
+               f.netCashToMarketCap AS netCashToMarketCap,
+               f.equity AS equity, f.netIncome12m AS netIncome12m,
+               f.sharesOutstanding AS sharesOutstanding,
+               f.dividendPerShare AS dividendPerShare,
+               f.liquidity AS liquidity,
+               f.lynchScore AS lynchScore, f.lynchCategory AS lynchCategory,
+               f.breakdownJson AS breakdownJson,
+               f.earningsCagr5y AS earningsCagr5y,
+               f.earningsConsistent AS earningsConsistent,
+               f.earningsHistoryJson AS earningsHistoryJson,
+               f.earningsBasis AS earningsBasis,
+               f.earningsYoy AS earningsYoy,
+               f.ttmNetIncome AS ttmNetIncome,
+               f.ttmPrevious AS ttmPrevious,
+               f.ttmQuarter AS ttmQuarter,
+               f.alertFlags AS alertFlags,
+               a.priceUpdatedAt AS priceUpdatedAt,
+               a.fundamentalsUpdatedAt AS fundamentalsUpdatedAt
+        FROM assets a
+        INNER JOIN fundamentals f ON a.ticker = f.ticker
+        ORDER BY f.lynchScore DESC, a.ticker ASC
+        """
+    )
+    fun observeAllRanked(): Flow<List<RankedCompany>>
+
+    /** Reactive single-query sync counters (replaces 2-second SQL polling). */
+    @Query(
+        """
+        SELECT
+            COALESCE(SUM(CASE WHEN market = 'BR' THEN 1 ELSE 0 END), 0) AS brTotal,
+            COALESCE(SUM(CASE WHEN market = 'BR' AND fundamentalsUpdatedAt IS NOT NULL THEN 1 ELSE 0 END), 0) AS brWithFundamentals,
+            COALESCE(SUM(CASE WHEN market = 'BR' AND priceUpdatedAt IS NOT NULL THEN 1 ELSE 0 END), 0) AS brWithPrice,
+            COALESCE(SUM(CASE WHEN market = 'US' THEN 1 ELSE 0 END), 0) AS usTotal,
+            COALESCE(SUM(CASE WHEN market = 'US' AND fundamentalsUpdatedAt IS NOT NULL THEN 1 ELSE 0 END), 0) AS usWithFundamentals,
+            COALESCE(SUM(CASE WHEN market = 'US' AND priceUpdatedAt IS NOT NULL THEN 1 ELSE 0 END), 0) AS usWithPrice
+        FROM assets
+        """
+    )
+    fun observeSyncSnapshot(): Flow<SyncSnapshot>
 }

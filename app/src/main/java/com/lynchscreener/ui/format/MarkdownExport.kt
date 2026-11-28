@@ -4,8 +4,9 @@ import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RankingItem
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -30,12 +31,19 @@ object MarkdownExport {
     private val locale = Locale("pt", "BR")
 
     /** 1.234,5 — used for ROE, DY, CAGR and YoY (already multiplied by 100). */
-    private val oneDecimal = DecimalFormat("#,##0.0", DecimalFormatSymbols(locale))
+    private val oneDecimalTl = ThreadLocal.withInitial {
+        DecimalFormat("#,##0.0", DecimalFormatSymbols(locale))
+    }
 
     /** 43,03 — used for the price. */
-    private val twoDecimals = DecimalFormat("#,##0.00", DecimalFormatSymbols(locale))
+    private val twoDecimalsTl = ThreadLocal.withInitial {
+        DecimalFormat("#,##0.00", DecimalFormatSymbols(locale))
+    }
 
-    private val isoDate = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    private val isoDate: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
+
+    private fun fmt1(value: Double): String = oneDecimalTl.get()!!.format(value)
+    private fun fmt2(value: Double): String = twoDecimalsTl.get()!!.format(value)
 
     private const val COLUMNS =
         "| # | Ticker | Empresa | Setor | Categoria | Preço | Nota | PEGY | P/L | P/VP | " +
@@ -137,7 +145,9 @@ object MarkdownExport {
         val syncedAt = items
             .flatMap { listOfNotNull(it.company.priceUpdatedAt, it.company.fundamentalsUpdatedAt) }
             .maxOrNull()
-        val date = isoDate.format(Date(syncedAt ?: System.currentTimeMillis()))
+        val date = Instant.ofEpochMilli(syncedAt ?: System.currentTimeMillis())
+            .atZone(ZoneId.systemDefault())
+            .format(isoDate)
         return "# Lynch Screener — $marketLabel | Filtro: $filterLabel\n" +
             "Data sync: $date | Exibindo $shownLabel\n"
     }
@@ -151,11 +161,11 @@ object MarkdownExport {
             cell(c.name ?: c.ticker),
             cell(c.sector ?: "—"),
             cell(c.lynchCategory),
-            c.price?.let { twoDecimals.format(it) } ?: "—",
+            c.price?.let { fmt2(it) } ?: "—",
             c.lynchScore.toString(),
-            c.pegy?.let { oneDecimal.format(it) } ?: "—",
-            c.pe?.let { oneDecimal.format(it) } ?: "—",
-            c.pb?.let { oneDecimal.format(it) } ?: "—",
+            c.pegy?.let { fmt1(it) } ?: "—",
+            c.pe?.let { fmt1(it) } ?: "—",
+            c.pb?.let { fmt1(it) } ?: "—",
             percent(c.roe),
             percent(c.dividendYield),
             percent(c.earningsCagr5y ?: c.cagr5y),
@@ -175,11 +185,11 @@ object MarkdownExport {
             cell(c.ticker),
             cell(abbreviateSector(c.sector)),
             cell(c.lynchCategory),
-            c.price?.let { twoDecimals.format(it) } ?: "—",
+            c.price?.let { fmt2(it) } ?: "—",
             c.lynchScore.toString(),
-            c.pegy?.let { oneDecimal.format(it) } ?: "—",
-            c.pe?.let { oneDecimal.format(it) } ?: "—",
-            c.pb?.let { oneDecimal.format(it) } ?: "—",
+            c.pegy?.let { fmt1(it) } ?: "—",
+            c.pe?.let { fmt1(it) } ?: "—",
+            c.pb?.let { fmt1(it) } ?: "—",
             percent(c.roe),
             percent(c.dividendYield),
             percent(c.earningsCagr5y ?: c.cagr5y),
@@ -197,14 +207,14 @@ object MarkdownExport {
     }
 
     private fun percent(fraction: Double?): String =
-        fraction?.let { "${oneDecimal.format(it * 100)}%" } ?: "—"
+        fraction?.let { "${fmt1(it * 100)}%" } ?: "—"
 
     /** Momentum reads better with an explicit sign. */
     private fun signedPercent(fraction: Double?): String {
         if (fraction == null) return "—"
         val value = fraction * 100
         val sign = if (value > 0) "+" else ""
-        return "$sign${oneDecimal.format(value)}%"
+        return "$sign${fmt1(value)}%"
     }
 
     /** A pipe inside a cell would break the table. */

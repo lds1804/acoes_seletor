@@ -4,6 +4,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -25,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.lynchscreener.domain.model.LynchFlag
 import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RankingItem
 import com.lynchscreener.ui.format.Formatters
@@ -32,8 +36,9 @@ import com.lynchscreener.ui.theme.LocalLynchColors
 
 /**
  * Central ranking card. Renders position pill, ticker, price, sector tag,
- * category, net-cash seal and the 5-column metric strip.
+ * category, net-cash seal, alert flags and the 5-column metric strip.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StockRankCard(
     item: RankingItem,
@@ -43,6 +48,7 @@ fun StockRankCard(
 ) {
     val colors = LocalLynchColors.current
     val c = item.company
+    val flags = c.flags
 
     Surface(
         onClick = onClick,
@@ -53,7 +59,6 @@ fun StockRankCard(
             .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp)),
     ) {
         Column(Modifier.padding(14.dp)) {
-            // Top row: rank + ticker + price | ring
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RankPill(item.overallRank)
                 Spacer(Modifier.width(10.dp))
@@ -91,24 +96,30 @@ fun StockRankCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // Tags: sector (icon + name + #rank) | category | net-cash seal
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Wrapping FlowRow prevents long B3 sector names from clipping seals.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 val sector = c.sector ?: "Outros"
-                SectorTag(icon = sectorIcon(sector), text = "$sector · #${item.sectorRank} no setor")
-                Spacer(Modifier.width(6.dp))
+                SectorTag(icon = sectorIcon(sector), text = "$sector · #${item.sectorRank}")
                 MiniSeal(
                     text = c.lynchCategory,
-                    color = colors.textSecondary,
+                    color = if (c.lynchCategory == "Value Trap") colors.negative else colors.textSecondary,
                 )
                 if ((c.netCashToMarketCap ?: 0.0) > 0.0) {
-                    Spacer(Modifier.width(6.dp))
                     MiniSeal(text = "Caixa Líq.", color = colors.positive)
+                }
+                if (flags.isNotEmpty()) {
+                    val primary = flags.first()
+                    val extra = if (flags.size > 1) " +${flags.size - 1}" else ""
+                    val tone = if (primary in SEVERE_FLAGS) colors.negative else colors.scoreNeutral
+                    MiniSeal(text = "⚠ ${primary.label}$extra", color = tone)
                 }
             }
 
             Spacer(Modifier.height(12.dp))
 
-            // Metric strip (5 columns)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 IndicatorValue("PEGY", Formatters.ratio(c.pegy), valueColor = pegyColor(c.pegy, colors), modifier = Modifier.weight(1f))
                 IndicatorValue("P/L", Formatters.ratio(c.pe), modifier = Modifier.weight(1f))
@@ -120,7 +131,12 @@ fun StockRankCard(
     }
 }
 
-/** Neutral placeholder for companies awaiting their first fundamentals. */
+private val SEVERE_FLAGS = setOf(
+    LynchFlag.INCOMPLETE_DATA,
+    LynchFlag.THIN_EQUITY,
+    LynchFlag.PROFIT_DROP,
+)
+
 @Composable
 private fun PendingScoreBadge() {
     val colors = LocalLynchColors.current
@@ -141,12 +157,19 @@ private fun SectorTag(icon: androidx.compose.ui.graphics.vector.ImageVector, tex
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
+            .widthIn(max = 220.dp)
             .border(1.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
             .padding(horizontal = 6.dp, vertical = 3.dp),
     ) {
         Icon(icon, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(12.dp))
         Spacer(Modifier.width(4.dp))
-        Text(text, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

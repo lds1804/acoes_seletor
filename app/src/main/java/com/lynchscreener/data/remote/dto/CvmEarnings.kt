@@ -42,14 +42,22 @@ data class CvmEarnings(
             val latestYear = sorted.keys.lastOrNull()
             val fresh = latestYear != null && latestYear >= currentYear - MAX_STALENESS_YEARS
 
-            val first = window.firstOrNull()?.value
-            val last = window.lastOrNull()?.value
-            val intervals = window.size - 1
+            // Use the actual fiscal-year span (lastYear - firstYear) rather than
+            // `window.size - 1`, so a missing intermediate filing never shrinks
+            // the exponent denominator. If the oldest year in the 6-year window
+            // was a loss (e.g. FY2020), advance to the first profitable year that
+            // still leaves at least `MIN_YEARS - 1` intervals.
+            val lastEntry = window.lastOrNull()
+            val startEntry = window.firstOrNull { entry ->
+                entry.value > 0.0 && lastEntry != null &&
+                    (lastEntry.key - entry.key) >= (MIN_YEARS - 1)
+            }
             val cagr = if (
-                fresh && intervals >= MIN_YEARS - 1 &&
-                first != null && last != null && first > 0.0 && last > 0.0
+                fresh && startEntry != null && lastEntry != null &&
+                startEntry.value > 0.0 && lastEntry.value > 0.0
             ) {
-                Math.pow(last / first, 1.0 / intervals) - 1.0
+                val intervals = lastEntry.key - startEntry.key
+                Math.pow(lastEntry.value / startEntry.value, 1.0 / intervals) - 1.0
             } else {
                 null
             }

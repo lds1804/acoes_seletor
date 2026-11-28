@@ -9,6 +9,7 @@ import com.lynchscreener.data.remote.FundamentusClient
 import com.lynchscreener.data.remote.PriceClient
 import com.lynchscreener.data.remote.SecClient
 import com.lynchscreener.data.repository.AssetRepository
+import com.lynchscreener.data.repository.PortfolioRepository
 import com.lynchscreener.data.repository.SyncSettings
 import com.lynchscreener.domain.LynchScoringEngine
 import com.lynchscreener.worker.SyncMonitor
@@ -51,7 +52,11 @@ class AppContainer(context: Context) {
     val cvmClient: CvmClient by lazy { CvmClient(okHttp, appContext.cacheDir) }
 
     val repository: AssetRepository by lazy {
-        AssetRepository(database.assetDao(), database.fundamentalsDao(), scoringEngine)
+        AssetRepository(database.assetDao(), database.fundamentalsDao(), scoringEngine, database)
+    }
+
+    val portfolioRepository: PortfolioRepository by lazy {
+        PortfolioRepository(database.portfolioPositionDao())
     }
 
     val syncSettings: SyncSettings by lazy { SyncSettings(appContext) }

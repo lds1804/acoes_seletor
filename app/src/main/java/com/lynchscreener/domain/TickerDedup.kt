@@ -23,6 +23,12 @@ object TickerDedup {
     private val EXTRA_ROOTS = mapOf(
         "GOOG" to "GOOGL",
         "GOOGL" to "GOOGL",
+        "FOX" to "FOXA",
+        "FOXA" to "FOXA",
+        "NWS" to "NWSA",
+        "NWSA" to "NWSA",
+        "BRKA" to "BRKB",
+        "BRKB" to "BRKB",
     )
 
     /**

@@ -1,16 +1,18 @@
 package com.lynchscreener.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,7 +37,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,8 +48,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.roundToInt
 import com.lynchscreener.domain.LynchScoringEngine
+import com.lynchscreener.domain.model.LynchFlag
 import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RankedCompany
 import com.lynchscreener.domain.model.ScoreComponent
@@ -55,25 +58,20 @@ import com.lynchscreener.ui.components.IndicatorLabel
 import com.lynchscreener.ui.components.LynchScoreRing
 import com.lynchscreener.ui.components.MiniSeal
 import com.lynchscreener.ui.components.sectorIcon
+import com.lynchscreener.ui.detail.DetailUiState
 import com.lynchscreener.ui.detail.DetailViewModel
 import com.lynchscreener.ui.format.Formatters
 import com.lynchscreener.ui.theme.LocalLynchColors
 import com.lynchscreener.ui.theme.scoreColor
 import com.lynchscreener.ui.theme.scoreLabel
+import kotlin.math.roundToInt
 
 @Composable
 fun StockDetailScreen(viewModel: DetailViewModel, onBack: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val company = state.company
     val colors = LocalLynchColors.current
-
-    var refreshing by remember { mutableStateOf(false) }
-    LaunchedEffect(refreshing) {
-        if (refreshing) {
-            kotlinx.coroutines.delay(2000)
-            refreshing = false
-        }
-    }
+    var showPositionSheet by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -81,7 +79,6 @@ fun StockDetailScreen(viewModel: DetailViewModel, onBack: () -> Unit) {
             .background(colors.background)
             .statusBarsPadding(),
     ) {
-        // Top bar (transparent)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -89,10 +86,15 @@ fun StockDetailScreen(viewModel: DetailViewModel, onBack: () -> Unit) {
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Rounded.ArrowBack, null, tint = colors.textPrimary)
+                Icon(Icons.Rounded.ArrowBack, "Voltar", tint = colors.textPrimary)
             }
             Column {
-                Text(company?.ticker ?: "—", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                Text(
+                    company?.ticker ?: "—",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
                 Text(
                     if (company != null && Market.fromCode(company.market) == Market.BR) "B3 · Brasil" else "S&P 500 · EUA",
                     style = MaterialTheme.typography.labelSmall,
@@ -100,13 +102,21 @@ fun StockDetailScreen(viewModel: DetailViewModel, onBack: () -> Unit) {
                 )
             }
             Spacer(Modifier.weight(1f))
+            if (company != null) {
+                IconButton(onClick = { showPositionSheet = true }) {
+                    val saved = state.portfolioPosition != null
+                    Icon(
+                        imageVector = if (saved) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                        contentDescription = if (saved) "Editar posição na carteira" else "Adicionar à carteira",
+                        tint = if (saved) colors.accentPrimary else colors.textSecondary,
+                    )
+                }
+            }
             IconButton(
-                onClick = {
-                    refreshing = true
-                    viewModel.refreshNow()
-                },
+                enabled = !state.isRefreshing,
+                onClick = viewModel::refreshNow,
             ) {
-                if (refreshing) {
+                if (state.isRefreshing) {
                     SpinningRefresh(color = colors.accentPrimary)
                 } else {
                     Icon(Icons.Rounded.Refresh, "Atualizar agora", tint = colors.accentPrimary)
@@ -136,6 +146,21 @@ fun StockDetailScreen(viewModel: DetailViewModel, onBack: () -> Unit) {
             item { FooterCard(company) }
         }
     }
+
+    if (showPositionSheet && company != null) {
+        PositionEditorSheet(
+            initialTicker = company.ticker,
+            lockedTicker = true,
+            initialMarket = Market.fromCode(company.market),
+            existing = state.portfolioPosition,
+            suggestedPrice = company.price,
+            onDismiss = { showPositionSheet = false },
+            onSave = { _, _, _, qty, avgPrice, targetWeightPct, exitPl, exitPvp, notes ->
+                viewModel.savePosition(qty, avgPrice, targetWeightPct, exitPl, exitPvp, notes)
+                showPositionSheet = false
+            },
+        )
+    }
 }
 
 @Composable
@@ -155,9 +180,11 @@ private fun SpinningRefresh(color: androidx.compose.ui.graphics.Color) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HeroCard(company: RankedCompany, market: Market, state: com.lynchscreener.ui.detail.DetailUiState) {
+private fun HeroCard(company: RankedCompany, market: Market, state: DetailUiState) {
     val colors = LocalLynchColors.current
+    val flags = company.flags
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = colors.surfaceCard,
@@ -169,14 +196,13 @@ private fun HeroCard(company: RankedCompany, market: Market, state: com.lynchscr
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     Text(company.name ?: "—", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        // First pill: sector. Second: Lynch category — NOT the
-                        // subsector, which is identical to the sector for several
-                        // B3 classifications ("Programas e Serviços") and rendered
-                        // the same label twice, side by side.
-                        SectorBadge(company.sector ?: "Outros")
-                        SectorBadge(company.lynchCategory)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SectorBadge(company.sector ?: "Outros", withSectorIcon = true)
+                        SectorBadge(company.lynchCategory, withSectorIcon = false)
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
@@ -186,7 +212,11 @@ private fun HeroCard(company: RankedCompany, market: Market, state: com.lynchscr
                         color = colors.textPrimary,
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("#${state.overallRank ?: "—"} no ${if (market == Market.BR) "Brasil" else "S&P 500"} · #${state.sectorRank ?: "—"} no setor", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    Text(
+                        "#${state.overallRank ?: "—"} no ${if (market == Market.BR) "Brasil" else "S&P 500"} · #${state.sectorRank ?: "—"} no setor",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -200,12 +230,30 @@ private fun HeroCard(company: RankedCompany, market: Market, state: com.lynchscr
                     )
                 }
             }
+
+            if (flags.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    flags.forEach { flag ->
+                        val isSevere = flag == LynchFlag.INCOMPLETE_DATA ||
+                            flag == LynchFlag.THIN_EQUITY ||
+                            flag == LynchFlag.PROFIT_DROP
+                        MiniSeal(
+                            text = "⚠ ${flag.label}",
+                            color = if (isSevere) colors.negative else colors.scoreNeutral,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun SectorBadge(text: String) {
+private fun SectorBadge(text: String, withSectorIcon: Boolean) {
     val colors = LocalLynchColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -213,8 +261,10 @@ private fun SectorBadge(text: String) {
             .border(1.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
-        Icon(sectorIcon(text), null, tint = colors.textSecondary, modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(4.dp))
+        if (withSectorIcon) {
+            Icon(sectorIcon(text), null, tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+        }
         Text(text, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
     }
 }
@@ -243,24 +293,24 @@ private fun ScoreBreakdownCard(components: List<ScoreComponent>, isFinancial: Bo
         } else {
             components.forEach { component ->
                 val isDisqualified = component.key == "DISQUALIFIED"
-                val isCeiling = component.key == "CEILING"
-                // Round each criterion exactly like the engine does, so the sum of
-                // the numbers on screen equals the score inside the ring.
                 val shown = component.points.roundToInt()
+                val isPenalty = component.key == "CEILING" || shown < 0
+                val penaltyTone = if (shown <= -12) colors.negative else colors.scoreNeutral
+
                 Column(Modifier.padding(vertical = 6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             component.label,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (isCeiling) colors.scoreNeutral else colors.textPrimary,
+                            color = if (isPenalty) penaltyTone else colors.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
                         )
                         when {
-                            isCeiling -> Text(
+                            isPenalty -> Text(
                                 "$shown pts",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = colors.scoreNeutral,
+                                color = penaltyTone,
                                 fontWeight = FontWeight.Bold,
                             )
                             !isDisqualified && component.maxPoints > 0 -> Text(
@@ -271,7 +321,7 @@ private fun ScoreBreakdownCard(components: List<ScoreComponent>, isFinancial: Bo
                             )
                         }
                     }
-                    if (!isDisqualified && !isCeiling && component.maxPoints > 0) {
+                    if (!isDisqualified && !isPenalty && component.maxPoints > 0) {
                         Spacer(Modifier.height(6.dp))
                         val animated by animateFloatAsState(
                             targetValue = (component.points / component.maxPoints).toFloat().coerceIn(0f, 1f),
@@ -288,12 +338,11 @@ private fun ScoreBreakdownCard(components: List<ScoreComponent>, isFinancial: Bo
                     Text(
                         component.rationale,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isCeiling) colors.scoreNeutral else colors.textSecondary,
+                        color = if (isPenalty) penaltyTone else colors.textSecondary,
                     )
                 }
             }
 
-            // Reconciliation line: proves the breakdown adds up to the ring.
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -314,19 +363,22 @@ private fun ScoreBreakdownCard(components: List<ScoreComponent>, isFinancial: Bo
 }
 
 @Composable
-private fun EarningsCard(state: com.lynchscreener.ui.detail.DetailUiState) {
+private fun EarningsCard(state: DetailUiState) {
     val company = state.company ?: return
     val colors = LocalLynchColors.current
     val isBr = Market.fromCode(company.market) == Market.BR
     val history = state.earningsHistory
 
     if (history.isEmpty()) {
-        if (!isBr) return
         SectionCard("Histórico de Lucros") {
             Text(
-                text = "Ainda não coletado. O histórico vem dos demonstrativos " +
-                    "trimestrais da CVM (DFP) e é baixado em segundo plano — " +
-                    "volte depois da próxima sincronização.",
+                text = if (isBr) {
+                    "Ainda não coletado. O histórico vem dos demonstrativos anuais (DFP) " +
+                        "e trimestrais (ITR) da CVM e é baixado em segundo plano no Wi-Fi."
+                } else {
+                    "Ainda não coletado. O histórico vem dos formulários 10-K/10-Q da SEC EDGAR " +
+                        "— toque em Atualizar no topo ou aguarde a fila de balanços."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textMuted,
             )
@@ -337,12 +389,13 @@ private fun EarningsCard(state: com.lynchscreener.ui.detail.DetailUiState) {
     val first = history.first().value
     val last = history.last().value
     val lossYears = history.count { it.value < 0 }
+    val sourceLabel = if (isBr) "CVM" else "SEC EDGAR"
 
     SectionCard("Histórico de Lucros") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = if (state.earningsBasis == "CONSOLIDATED") {
+                    text = if (!isBr || state.earningsBasis == "CONSOLIDATED") {
                         "Lucro líquido (Consolidado)"
                     } else {
                         "Lucro líquido (Controladores)"
@@ -351,7 +404,7 @@ private fun EarningsCard(state: com.lynchscreener.ui.detail.DetailUiState) {
                     color = colors.textMuted,
                 )
                 Text(
-                    text = "CVM · ${history.first().year}–${history.last().year}",
+                    text = "$sourceLabel · ${history.first().year}–${history.last().year}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -366,13 +419,9 @@ private fun EarningsCard(state: com.lynchscreener.ui.detail.DetailUiState) {
         com.lynchscreener.ui.components.EarningsHistoryChart(years = history)
         Spacer(Modifier.height(10.dp))
 
-        // Where the YoY column comes from. Showing the reference period avoids the
-        // classic confusion between "last fiscal year" and "last four quarters".
         TtmLine(company)
         Spacer(Modifier.height(10.dp))
 
-        // Lynch cares about consistency at least as much as the growth rate, so
-        // the verdict is spelled out instead of leaving it to the chart.
         val (verdict, tone) = when {
             state.earningsConsistent == true && lossYears == 0 && last > first ->
                 "Lucro crescente e sem anos de prejuízo — padrão de qualidade." to colors.positive
@@ -391,14 +440,6 @@ private fun EarningsCard(state: com.lynchscreener.ui.detail.DetailUiState) {
     }
 }
 
-/**
- * Shows the twelve-month window used for the YoY column.
- *
- * Two different numbers live here: the bars above are fiscal years (DFP), while
- * the YoY is the sum of the last four quarters (ITR). Without this line the two
- * look inconsistent — a company can show a growing annual series and a negative
- * YoY because the most recent quarter has not closed yet.
- */
 @Composable
 private fun TtmLine(company: RankedCompany) {
     val colors = LocalLynchColors.current
@@ -429,7 +470,7 @@ private fun TtmLine(company: RankedCompany) {
             )
         }
         Text(
-            text = Formatters.percent(yoy) + " vs. 12m anteriores",
+            text = Formatters.signedPercent(yoy) + " vs. 12m anteriores",
             style = MaterialTheme.typography.labelMedium,
             color = tone,
             fontWeight = FontWeight.Bold,
@@ -438,34 +479,45 @@ private fun TtmLine(company: RankedCompany) {
 }
 
 @Composable
-private fun SectorComparisonCard(state: com.lynchscreener.ui.detail.DetailUiState) {    val stats = state.sectorStats ?: return
+private fun SectorComparisonCard(state: DetailUiState) {
+    val stats = state.sectorStats ?: return
     val company = state.company ?: return
-    val colors = LocalLynchColors.current
-    SectionCard("Empresa vs. Média do Setor (${stats.sector})") {
-        ComparisonBar("P/L", company.pe, stats.medianPe, lowerIsBetter = true)
+    SectionCard("Empresa vs. Mediana do Setor (${stats.sector})") {
+        ComparisonBar("P/L", company.pe, stats.medianPe, lowerIsBetter = true, isPercent = false)
         Spacer(Modifier.height(10.dp))
-        ComparisonBar("P/VP", company.pb, stats.medianPb, lowerIsBetter = true)
+        ComparisonBar("P/VP", company.pb, stats.medianPb, lowerIsBetter = true, isPercent = false)
         Spacer(Modifier.height(10.dp))
-        ComparisonBar("ROE", company.roe, stats.medianRoe, lowerIsBetter = false)
+        ComparisonBar("ROE", company.roe, stats.medianRoe, lowerIsBetter = false, isPercent = true)
         Spacer(Modifier.height(10.dp))
-        ComparisonBar("DY", company.dividendYield, null, lowerIsBetter = false)
+        ComparisonBar("DY", company.dividendYield, null, lowerIsBetter = false, isPercent = true)
     }
 }
 
 @Composable
 private fun FundamentalsGrid(company: RankedCompany, market: Market) {
     val colors = LocalLynchColors.current
+    val netDebt = company.netDebt
+    val (debtLabel, debtValue, debtColor) = when {
+        netDebt == null -> Triple("Caixa / Dívida", "—", null)
+        netDebt < 0.0 -> Triple(
+            "Caixa líquido",
+            Formatters.compact(-netDebt, market),
+            colors.positive,
+        )
+        else -> Triple(
+            "Dívida líquida",
+            Formatters.compact(netDebt, market),
+            if ((company.netCashToMarketCap ?: 0.0) < -0.30) colors.negative else null,
+        )
+    }
+
     SectionCard("Fundamentos") {
         val items = listOf(
             Triple("Valor de mercado", Formatters.compact(company.marketCap, market), null),
             Triple("Patrimônio líquido", Formatters.compact(company.equity, market), null),
-            Triple(
-                "Caixa líquido / Dívida",
-                Formatters.compact(company.netDebt, market),
-                if ((company.netCashToMarketCap ?: 0.0) > 0.0) colors.positive else null,
-            ),
+            Triple(debtLabel, debtValue, debtColor),
             Triple("Lucro líquido 12m", Formatters.compact(company.netIncome12m, market), null),
-            Triple("CAGR 5 anos", Formatters.percent(company.cagr5y), null),
+            Triple("CAGR receita 5a", Formatters.percent(company.cagr5y), null),
             Triple(
                 "CAGR do lucro",
                 Formatters.percent(company.earningsCagr5y),
@@ -484,7 +536,12 @@ private fun FundamentalsGrid(company: RankedCompany, market: Market) {
                         Column(Modifier.padding(12.dp)) {
                             IndicatorLabel(label)
                             Spacer(Modifier.height(4.dp))
-                            Text(value, style = MaterialTheme.typography.titleSmall, color = color ?: colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                value,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = color ?: colors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }

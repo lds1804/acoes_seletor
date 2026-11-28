@@ -1,33 +1,29 @@
 package com.lynchscreener.worker
 
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 
 /**
- * In-memory ring buffer of the last 20 sync events (triggers + network errors),
- * so the sync screen can show a live debug console without plugging the phone
- * into a PC.
- *
- * Every event is also mirrored to Logcat under [TAG], because this buffer dies
- * with the process — when a worker misbehaves the console is gone, and
- * `adb logcat -s lynch_sync` is the only way to see what happened.
+ * Thread-safe in-memory ring buffer of the last 20 sync events (triggers +
+ * network errors), mirrored to Logcat under [TAG].
  */
 object SyncEventLog {
 
-    /** Logcat tag; keep in sync with the WORKER_TAG used in adb commands. */
     private const val TAG = "lynch_sync"
 
     private val _events = MutableStateFlow<List<String>>(emptyList())
     val events: StateFlow<List<String>> = _events
 
-    private val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
     fun log(message: String) {
-        val stamp = time.format(Date())
-        _events.value = (listOf("[$stamp] $message") + _events.value).take(20)
-        android.util.Log.i(TAG, message)
+        val stamp = LocalTime.now().format(timeFormatter)
+        _events.update { current ->
+            (listOf("[$stamp] $message") + current).take(20)
+        }
+        runCatching { android.util.Log.i(TAG, message) }
     }
 }

@@ -14,7 +14,8 @@ import os
 import urllib.request
 
 # SEC requires a real, identifying User-Agent.
-SEC_UA = "LynchScreenerApp/1.0 (lds1804@gmail.com)"
+SEC_CONTACT = os.environ.get("SEC_CONTACT_EMAIL", "contact@lynchscreener.app")
+SEC_UA = f"LynchScreenerApp/1.0 ({SEC_CONTACT})"
 
 # Resolve o destino relativo à localização do próprio script.
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))

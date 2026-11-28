@@ -6,24 +6,27 @@ import androidx.lifecycle.viewModelScope
 import com.lynchscreener.data.repository.AssetRepository
 import com.lynchscreener.data.repository.SyncSettings
 import com.lynchscreener.data.repository.SyncSnapshot
+import com.lynchscreener.data.repository.ThemeMode
 import com.lynchscreener.worker.DeviceConditions
 import com.lynchscreener.worker.SyncEventLog
 import com.lynchscreener.worker.SyncMonitor
 import com.lynchscreener.worker.SyncProgress
 import com.lynchscreener.worker.SyncScheduler
 import com.lynchscreener.worker.SyncStatus
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 data class SyncUiState(
     val wifiOnly: Boolean = true,
-    val chargingOnly: Boolean = true,
+    val chargingOnly: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val snapshot: SyncSnapshot? = null,
     val syncStatus: SyncStatus = SyncStatus(),
     val logLines: List<String> = emptyList(),
@@ -34,66 +37,71 @@ data class SyncUiState(
 )
 
 class SyncViewModel(
-    private val repository: AssetRepository,
+    repository: AssetRepository,
     private val syncSettings: SyncSettings,
-    private val syncMonitor: SyncMonitor,
+    syncMonitor: SyncMonitor,
     private val app: Application,
 ) : ViewModel() {
 
     private val wifiOnly = MutableStateFlow(syncSettings.wifiOnly)
     private val chargingOnly = MutableStateFlow(syncSettings.chargingOnly)
-    private val snapshot = MutableStateFlow<SyncSnapshot?>(null)
-    private val logLines = MutableStateFlow<List<String>>(emptyList())
-    private val conditions = MutableStateFlow<DeviceConditions?>(null)
+
+    private val logLinesFlow = combine(SyncEventLog.events, repository.observeErrors()) { events, errs ->
+        val errLines = errs.map { "${it.ticker}: ${it.lastError ?: "erro"}" }
+        (events + errLines).distinct().take(30)
+    }
+
+    /** Only reads battery/network while the Sync screen is actively observed. */
+    private val conditionsFlow = flow {
+        while (currentCoroutineContext().isActive) {
+            emit(runCatching { DeviceConditions.read(app) }.getOrNull())
+            delay(4_000)
+        }
+    }
 
     val uiState: StateFlow<SyncUiState> =
         combine(
-            combine(wifiOnly, chargingOnly, logLines) { w, c, log -> Triple(w, c, log) },
-            combine(snapshot, syncMonitor.status, SyncProgress.state) { s, status, download ->
+            combine(wifiOnly, chargingOnly, syncSettings.themeMode) { w, c, t -> Triple(w, c, t) },
+            combine(repository.observeSyncSnapshot(), syncMonitor.status, SyncProgress.state) { s, status, download ->
                 Triple(s, status, download)
             },
-            conditions,
-        ) { (w, c, log), (s, status, download), cond ->
+            logLinesFlow,
+            conditionsFlow,
+        ) { (w, c, theme), (s, status, download), log, cond ->
             SyncUiState(
                 wifiOnly = w,
                 chargingOnly = c,
+                themeMode = theme,
                 snapshot = s,
                 syncStatus = status,
                 logLines = log,
                 download = download,
                 conditions = cond,
             )
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SyncUiState())
-
-    init {
-        viewModelScope.launch {
-            val errorsFlow = repository.observeErrors()
-            combine(SyncEventLog.events, errorsFlow) { events, errs ->
-                val errLines = errs.map { "${it.ticker}: ${it.lastError ?: "erro"}" }
-                (events + errLines).distinct().take(30)
-            }.collect { logLines.value = it }
-        }
-        viewModelScope.launch {
-            while (isActive) {
-                snapshot.value = runCatching { repository.syncSnapshot() }.getOrNull()
-                // Poll the device state on the same tick, so the screen can say what
-                // is blocking the queues instead of just "aguardando".
-                conditions.value = runCatching { DeviceConditions.read(app) }.getOrNull()
-                delay(2_000)
-            }
-        }
-    }
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            SyncUiState(
+                wifiOnly = syncSettings.wifiOnly,
+                chargingOnly = syncSettings.chargingOnly,
+                themeMode = syncSettings.themeMode.value,
+            ),
+        )
 
     fun setWifiOnly(value: Boolean) {
         wifiOnly.value = value
         syncSettings.wifiOnly = value
-        SyncScheduler.scheduleAll(app, syncSettings)
+        SyncScheduler.scheduleAll(app, syncSettings, updateExisting = true)
     }
 
     fun setChargingOnly(value: Boolean) {
         chargingOnly.value = value
         syncSettings.chargingOnly = value
-        SyncScheduler.scheduleAll(app, syncSettings)
+        SyncScheduler.scheduleAll(app, syncSettings, updateExisting = true)
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        syncSettings.setThemeMode(mode)
     }
 
     fun triggerNow() {

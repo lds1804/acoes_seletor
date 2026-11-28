@@ -28,55 +28,21 @@ app/src/main/java/com/lynchscreener/
 ## Construir
 
 ```bash
-# dentro de lynch-screener/
-./gradlew assembleDebug
-./gradlew test          # roda os testes unitários do LynchScoringEngine
+# Com Gradle 8.11+ (ou via Android Studio / GitHub Actions):
+gradle testDebugUnitTest
+gradle assembleDebug
 ```
 
-## Roadmap
+## Funcionalidades principais
 
-- **Etapa 1:** gradle, entidades Room, DAOs, `LynchScoringEngine` + testes.
-- **Etapa 2 (esta):** clientes de rede (Fundamentus + SEC EDGAR + Yahoo/Stooq),
-  parsers defensivos e `CoroutineWorker`s incrementais com backoff exponencial.
-- **Etapa 3:** ViewModels, ranking/médias por setor e as 3 telas em Compose.
+- **Ranking B3 & S&P 500:** score de 0 a 100 segundo a metodologia GARP de Peter Lynch, deduplicação automática de classes (ON/PN/Unit e classes US), filtro por categoria Lynch (*Fast Grower*, *Stalwart*, *Asset Play*, *Turnaround*, etc.), selos de alerta e exportação em Markdown.
+- **Contabilidade consistente:** múltiplos da B3 ancorados na fatia dos controladores e janela TTM de 4 trimestres (DFP + ITR da CVM), ajuste automático de composição de *Units* e suporte a exercícios sociais fora do ano-calendário. Nos EUA, extração XBRL 10-K/10-Q da SEC EDGAR com dividendos anualizados.
+- **Carteira & Gatilhos de Saída:** acompanhamento de posições em BRL e USD, retorno acumulado, comparação de peso atual vs. peso-alvo e alertas automáticos quando P/L ou P/VP rompem os gatilhos definidos ou a ação vira *Value Trap*.
+- **Aparência e Sincronização:** temas Escuro, Claro e Sistema; filas incrementais no WorkManager com atualização dinâmica de restrições (Wi-Fi / carregador).
 
-## Etapa 2 — rede e background
+## SEC / CVM User-Agent
 
-```
-data/remote/      HttpConfig, OkHttp helper, FundamentusClient, SecClient, PriceClient
-data/remote/dto/  Sp500Entry, QuotePrice, SecFundamentals, B3TableRow/B3Details
-data/remote/parser/ FundamentusParser, SecCompanyFactsParser, YahooChartParser, StooqCsvParser
-data/repository/  AssetRepository (merge + scoring + filas) e SyncSettings
-worker/           B3TableWorker, B3DetailsWorker, SecBalancesWorker, PriceRefreshWorker,
-                  SeedUniverseWorker, SyncConstraints, SyncScheduler, LynchWorkerFactory
-di/               AppContainer (DI manual)
-```
-
-### Fluxo de coleta (filas incrementais com checkpoint)
-
-- **B3 tabela** (`B3TableWorker`, diário): 1 GET em `resultado.php`, parse com
-  Jsoup, descarta papéis com liquidez < R$ 500 mil/dia.
-- **B3 detalhes** (`B3DetailsWorker`, a cada 3h): 15 tickers mais desatualizados,
-  delay 1,5–2,0s, checkpoint de `syncStatus` a cada papel.
-- **SEC balanços** (`SecBalancesWorker`, a cada 6h): 20 empresas com balanço
-  mais antigo que ~75 dias, ~3 req/s, JSON bruto descartado da memória.
-- **Cotações** (`PriceRefreshWorker`, a cada 6h): Yahoo (primário) + Stooq
-  (fallback), recalculando P/L, P/VP, Market Cap, DY e PEGY localmente.
-
-### ⚠️ Antes do primeiro sync US
-
-Rode o script para gerar o universo do S&P 500 (o `sp500_universe.json` vem vazio):
-
-```bash
-python tools/build_sp500_universe.py
-```
-
-## SEC User-Agent
-
-O `User-Agent` da SEC exige um e-mail real identificável. Já configurado como
-`LynchScreenerApp/1.0 (lds1804@gmail.com)` na constante `SEC_USER_AGENT`
-(Etapa 2) e no script `tools/build_sp500_universe.py`.
-Com `User-Agent` genérico/vazio a SEC responde **HTTP 403**.
+O `User-Agent` da SEC exige um contato identificável. Configure via propriedade Gradle `-Psec.contact=seu@email.com` ou variável de ambiente `SEC_CONTACT_EMAIL` (usada também por `tools/build_sp500_universe.py`).
 
 ## Convenções importantes
 

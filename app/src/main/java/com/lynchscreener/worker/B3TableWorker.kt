@@ -8,6 +8,7 @@ import com.lynchscreener.data.remote.FundamentusClient
 import com.lynchscreener.data.remote.parser.FundamentusParser
 import com.lynchscreener.data.repository.AssetRepository
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 
 /**
  * Fast queue: one GET on resultado.php, parse the full B3 table, filter out
@@ -30,6 +31,8 @@ class B3TableWorker(
         val kept = repository.replaceB3Table(rows)
         SyncEventLog.log("B3: $kept ativos gravados (liquidez ≥ R$ 500 mil)")
         Result.success(workDataOf("kept" to kept))
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         SyncEventLog.log("B3: falha — ${e.message ?: e.javaClass.simpleName}")
         Result.retry()

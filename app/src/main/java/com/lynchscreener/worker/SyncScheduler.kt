@@ -18,15 +18,23 @@ import java.util.concurrent.TimeUnit
  */
 object SyncScheduler {
 
-    fun scheduleAll(context: Context, settings: SyncSettings) {
+    fun scheduleAll(
+        context: Context,
+        settings: SyncSettings,
+        updateExisting: Boolean = false,
+    ) {
         val wm = WorkManager.getInstance(context)
+        val periodicPolicy = if (updateExisting) {
+            ExistingPeriodicWorkPolicy.UPDATE
+        } else {
+            ExistingPeriodicWorkPolicy.KEEP
+        }
 
-        // US universe seed (one-time, idempotent).
+        // US universe seed (one-time, local asset — no network constraint needed).
         wm.enqueueUniqueWork(
             "seed_us",
             ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<SeedUniverseWorker>()
-                .setConstraints(SyncConstraints.default())
                 .addTag(SyncMonitor.SYNC_TAG)
                 .build()
         )
@@ -34,7 +42,7 @@ object SyncScheduler {
         // B3 full table — daily.
         wm.enqueueUniquePeriodicWork(
             "b3_table",
-            ExistingPeriodicWorkPolicy.KEEP,
+            periodicPolicy,
             PeriodicWorkRequestBuilder<B3TableWorker>(24, TimeUnit.HOURS)
                 .setConstraints(SyncConstraints.default())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
@@ -45,7 +53,7 @@ object SyncScheduler {
         // B3 details — light enrichment, every 3h, any connection.
         wm.enqueueUniquePeriodicWork(
             "b3_details",
-            ExistingPeriodicWorkPolicy.KEEP,
+            periodicPolicy,
             PeriodicWorkRequestBuilder<B3DetailsWorker>(3, TimeUnit.HOURS)
                 .setConstraints(SyncConstraints.lightQueue())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
@@ -56,7 +64,7 @@ object SyncScheduler {
         // SEC balances — slow queue, every 6h.
         wm.enqueueUniquePeriodicWork(
             "sec_balances",
-            ExistingPeriodicWorkPolicy.KEEP,
+            periodicPolicy,
             PeriodicWorkRequestBuilder<SecBalancesWorker>(6, TimeUnit.HOURS)
                 .setConstraints(SyncConstraints.slowQueue(settings.wifiOnly, settings.chargingOnly))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
@@ -67,7 +75,7 @@ object SyncScheduler {
         // Prices — every 6h.
         wm.enqueueUniquePeriodicWork(
             "prices",
-            ExistingPeriodicWorkPolicy.KEEP,
+            periodicPolicy,
             PeriodicWorkRequestBuilder<PriceRefreshWorker>(6, TimeUnit.HOURS)
                 .setConstraints(SyncConstraints.priceQueue(settings.wifiOnly))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES)
@@ -78,7 +86,7 @@ object SyncScheduler {
         // CVM earnings history — weekly (only re-downloads when new tickers appear).
         wm.enqueueUniquePeriodicWork(
             "cvm_earnings",
-            ExistingPeriodicWorkPolicy.KEEP,
+            periodicPolicy,
             PeriodicWorkRequestBuilder<CvmEarningsWorker>(7, TimeUnit.DAYS)
                 .setConstraints(SyncConstraints.slowQueue(settings.wifiOnly, settings.chargingOnly))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
@@ -127,14 +135,17 @@ object SyncScheduler {
             .build()
 
         val request = OneTimeWorkRequestBuilder<RefreshSingleWorker>()
-            .setConstraints(SyncConstraints.default())
+            .setConstraints(SyncConstraints.userInitiated())
             .setInputData(input)
             .addTag(SyncMonitor.SYNC_TAG)
+            .addTag(singleRefreshTag(ticker))
             .build()
 
         WorkManager.getInstance(context)
-            .enqueueUniqueWork("refresh_$ticker", ExistingWorkPolicy.REPLACE, request)
+            .enqueueUniqueWork(singleRefreshTag(ticker), ExistingWorkPolicy.REPLACE, request)
     }
+
+    fun singleRefreshTag(ticker: String): String = "refresh_$ticker"
 
     /**
      * Dispara a primeira sincronização assim que o app é instalado/aberto pela
@@ -164,7 +175,7 @@ object SyncScheduler {
 
         val constraints = SyncConstraints.default()
         val seed = OneTimeWorkRequestBuilder<SeedUniverseWorker>()
-            .setConstraints(constraints).addTag(SyncMonitor.SYNC_TAG).build()
+            .addTag(SyncMonitor.SYNC_TAG).build()
         val table = OneTimeWorkRequestBuilder<B3TableWorker>()
             .setConstraints(constraints).addTag(SyncMonitor.SYNC_TAG).build()
         val details = OneTimeWorkRequestBuilder<B3DetailsWorker>()

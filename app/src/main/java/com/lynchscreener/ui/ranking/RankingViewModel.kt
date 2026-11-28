@@ -5,17 +5,21 @@ import androidx.lifecycle.viewModelScope
 import com.lynchscreener.data.repository.AssetRepository
 import com.lynchscreener.domain.Ranking
 import com.lynchscreener.domain.TickerDedup
+import com.lynchscreener.domain.model.LynchCategory
+import com.lynchscreener.domain.model.LynchFlag
 import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RankingItem
 import com.lynchscreener.domain.model.SectorStats
 import com.lynchscreener.worker.SyncMonitor
 import com.lynchscreener.worker.SyncStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 
 enum class ViewMode { GENERAL, BY_SECTOR }
@@ -35,9 +39,14 @@ data class RankingFilters(
     val hideNegativePe: Boolean = false,
     /** ON/PN/Unit of the same company collapse into one line. On by default. */
     val hideDuplicates: Boolean = true,
+    /** Filter by a specific Peter Lynch category, or null for all. */
+    val category: LynchCategory? = null,
+    /** Hide Value Traps and broken/incomplete data series. */
+    val hideTrapsAndBroken: Boolean = false,
 ) {
     val hasActiveFilters: Boolean
-        get() = onlyNetCash || pegyBelowOne || hideNegativePe || !hideDuplicates
+        get() = onlyNetCash || pegyBelowOne || hideNegativePe ||
+            !hideDuplicates || category != null || hideTrapsAndBroken
 }
 
 data class RankingUiState(
@@ -47,6 +56,8 @@ data class RankingUiState(
     val sortBy: SortBy = SortBy.SCORE,
     val filters: RankingFilters = RankingFilters(),
     val isLoading: Boolean = true,
+    /** Number of companies in the selected market before search/filters. */
+    val totalCount: Int = 0,
     val items: List<RankingItem> = emptyList(),
     val sectorStats: Map<String, SectorStats> = emptyMap(),
 )
@@ -61,10 +72,7 @@ class RankingViewModel(
     private val viewMode = MutableStateFlow(ViewMode.GENERAL)
     private val query = MutableStateFlow("")
     private val sortBy = MutableStateFlow(SortBy.SCORE)
-    private val onlyNetCash = MutableStateFlow(false)
-    private val pegyBelowOne = MutableStateFlow(false)
-    private val hideNegativePe = MutableStateFlow(false)
-    private val hideDuplicates = MutableStateFlow(true)
+    private val filters = MutableStateFlow(RankingFilters())
 
     private val companies = market.flatMapLatest { repository.observeRanked(it) }
 
@@ -72,46 +80,69 @@ class RankingViewModel(
     val syncStatus: StateFlow<SyncStatus> =
         syncMonitor.status.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SyncStatus())
 
-    private val filters = combine(
-        onlyNetCash,
-        pegyBelowOne,
-        hideNegativePe,
-        hideDuplicates,
-    ) { a, b, c, d -> RankingFilters(a, b, c, d) }
+    private data class RankedBase(
+        val totalCount: Int,
+        val ranked: List<RankingItem>,
+        val sectorStats: Map<String, SectorStats>,
+    )
 
-    private val inputs = combine(market, viewMode, query, sortBy, filters) { m, vm, q, s, f ->
-        Input(m, vm, q, s, f)
-    }
+    /**
+     * Deduplicates BEFORE computing overall/sector ranks and sector medians so
+     * multi-class companies (ON/PN/Unit) never create rank gaps or double-count
+     * in sector statistics. Kept separate from [query] so typing never re-runs
+     * full-market aggregation.
+     */
+    private val rankedBase = combine(companies, filters) { comps, f ->
+        val base = if (f.hideDuplicates) TickerDedup.collapse(comps) else comps
+        RankedBase(
+            totalCount = comps.size,
+            ranked = Ranking.rank(base),
+            sectorStats = Ranking.sectorStats(base),
+        )
+    }.flowOn(Dispatchers.Default)
 
-    val uiState: StateFlow<RankingUiState> = combine(inputs, companies) { input, comps ->
-        val ranked = Ranking.rank(comps)
-        var filtered = if (input.query.isBlank()) ranked else ranked.filter { item ->
-            item.company.ticker.contains(input.query, ignoreCase = true) ||
-                (item.company.name?.contains(input.query, ignoreCase = true) == true)
+    val uiState: StateFlow<RankingUiState> = combine(
+        market,
+        viewMode,
+        query,
+        sortBy,
+        combine(filters, rankedBase) { f, base -> f to base },
+    ) { m, vm, q, s, (f, base) ->
+        var filtered = if (q.isBlank()) base.ranked else base.ranked.filter { item ->
+            item.company.ticker.contains(q, ignoreCase = true) ||
+                (item.company.name?.contains(q, ignoreCase = true) == true)
         }
-        if (input.filters.onlyNetCash) {
+        if (f.onlyNetCash) {
             filtered = filtered.filter { (it.company.netCashToMarketCap ?: 0.0) > 0.0 }
         }
-        if (input.filters.pegyBelowOne) {
-            filtered = filtered.filter { (it.company.pegy ?: Double.MAX_VALUE) < 1.0 }
+        if (f.pegyBelowOne) {
+            filtered = filtered.filter { val p = it.company.pegy; p != null && p > 0.0 && p < 1.0 }
         }
-        if (input.filters.hideNegativePe) {
+        if (f.hideNegativePe) {
             filtered = filtered.filter { it.company.pe == null || it.company.pe > 0.0 }
         }
-        if (input.filters.hideDuplicates) {
-            filtered = TickerDedup.collapseItems(filtered)
+        if (f.category != null) {
+            filtered = filtered.filter { it.company.lynchCategory == f.category.label }
+        }
+        if (f.hideTrapsAndBroken) {
+            filtered = filtered.filter { item ->
+                item.company.lynchCategory != LynchCategory.VALUE_TRAP.label &&
+                    LynchFlag.INCOMPLETE_DATA !in item.company.flags
+            }
         }
         RankingUiState(
-            market = input.market,
-            viewMode = input.viewMode,
-            query = input.query,
-            sortBy = input.sortBy,
-            filters = input.filters,
+            market = m,
+            viewMode = vm,
+            query = q,
+            sortBy = s,
+            filters = f,
             isLoading = false,
-            items = sortList(filtered, input.sortBy),
-            sectorStats = Ranking.sectorStats(comps),
+            totalCount = base.totalCount,
+            items = sortList(filtered, s),
+            sectorStats = base.sectorStats,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RankingUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RankingUiState())
 
     fun setMarket(value: Market) {
         market.value = value
@@ -130,35 +161,46 @@ class RankingViewModel(
     }
 
     fun setOnlyNetCash(value: Boolean) {
-        onlyNetCash.value = value
+        filters.value = filters.value.copy(onlyNetCash = value)
     }
 
     fun setPegyBelowOne(value: Boolean) {
-        pegyBelowOne.value = value
+        filters.value = filters.value.copy(pegyBelowOne = value)
     }
 
     fun setHideNegativePe(value: Boolean) {
-        hideNegativePe.value = value
+        filters.value = filters.value.copy(hideNegativePe = value)
     }
 
     fun setHideDuplicates(value: Boolean) {
-        hideDuplicates.value = value
+        filters.value = filters.value.copy(hideDuplicates = value)
     }
 
-    private data class Input(
-        val market: Market,
-        val viewMode: ViewMode,
-        val query: String,
-        val sortBy: SortBy,
-        val filters: RankingFilters,
-    )
+    fun setCategory(value: LynchCategory?) {
+        filters.value = filters.value.copy(category = value)
+    }
 
-    private fun sortList(list: List<RankingItem>, s: SortBy): List<RankingItem> = when (s) {
-        SortBy.SCORE -> list.sortedBy { it.overallRank }
-        SortBy.PEGY -> list.sortedBy { it.company.pegy ?: Double.MAX_VALUE }
-        SortBy.PE -> list.sortedBy { it.company.pe ?: Double.MAX_VALUE }
-        SortBy.PB -> list.sortedBy { it.company.pb ?: Double.MAX_VALUE }
-        SortBy.ROE -> list.sortedByDescending { it.company.roe ?: Double.NEGATIVE_INFINITY }
-        SortBy.DY -> list.sortedByDescending { it.company.dividendYield ?: Double.NEGATIVE_INFINITY }
+    fun setHideTrapsAndBroken(value: Boolean) {
+        filters.value = filters.value.copy(hideTrapsAndBroken = value)
+    }
+
+    fun clearFilters() {
+        query.value = ""
+        filters.value = RankingFilters()
+    }
+
+    companion object {
+        /** Positive multiples first when sorting "cheapest" P/L, P/VP or PEGY. */
+        internal fun sortList(list: List<RankingItem>, s: SortBy): List<RankingItem> = when (s) {
+            SortBy.SCORE -> list.sortedBy { it.overallRank }
+            SortBy.PEGY -> list.sortedBy { positiveOrLast(it.company.pegy) }
+            SortBy.PE -> list.sortedBy { positiveOrLast(it.company.pe) }
+            SortBy.PB -> list.sortedBy { positiveOrLast(it.company.pb) }
+            SortBy.ROE -> list.sortedByDescending { it.company.roe ?: Double.NEGATIVE_INFINITY }
+            SortBy.DY -> list.sortedByDescending { it.company.dividendYield ?: Double.NEGATIVE_INFINITY }
+        }
+
+        private fun positiveOrLast(value: Double?): Double =
+            if (value != null && value > 0.0) value else Double.MAX_VALUE
     }
 }

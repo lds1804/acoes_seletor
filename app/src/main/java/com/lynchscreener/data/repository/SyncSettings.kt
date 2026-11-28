@@ -2,15 +2,22 @@ package com.lynchscreener.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+enum class ThemeMode(val label: String) {
+    DARK("Escuro"),
+    LIGHT("Claro"),
+    SYSTEM("Sistema");
+
+    companion object {
+        fun fromName(raw: String?): ThemeMode =
+            entries.firstOrNull { it.name == raw } ?: DARK
+    }
+}
 
 /**
- * User-tunable sync toggles (wifi-only, charging-only). The sync screen binds to
- * this; the scheduler reads it to build WorkManager constraints.
- *
- * Defaults: Wi-Fi only ON (a full CVM import is ~400 MB), charging only OFF.
- * Charging used to default to ON, which meant the app only ever collected while
- * plugged in — a phone on the sofa with 100% battery showed an empty ranking and
- * no explanation.
+ * User-tunable sync toggles (wifi-only, charging-only) and UI theme preference.
  */
 class SyncSettings(context: Context) {
 
@@ -18,8 +25,6 @@ class SyncSettings(context: Context) {
         context.getSharedPreferences("sync_settings", Context.MODE_PRIVATE)
 
     init {
-        // One-time fix for installs created before the default changed: their
-        // stored `charging_only=true` would keep the old cable-only behaviour.
         if (!prefs.getBoolean(KEY_CHARGING_MIGRATED, false)) {
             prefs.edit()
                 .putBoolean(KEY_CHARGING_ONLY, false)
@@ -27,6 +32,9 @@ class SyncSettings(context: Context) {
                 .apply()
         }
     }
+
+    private val _themeMode = MutableStateFlow(ThemeMode.fromName(prefs.getString(KEY_THEME_MODE, null)))
+    val themeMode: StateFlow<ThemeMode> = _themeMode
 
     var wifiOnly: Boolean
         get() = prefs.getBoolean(KEY_WIFI_ONLY, true)
@@ -36,9 +44,15 @@ class SyncSettings(context: Context) {
         get() = prefs.getBoolean(KEY_CHARGING_ONLY, false)
         set(value) = prefs.edit().putBoolean(KEY_CHARGING_ONLY, value).apply()
 
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        _themeMode.value = mode
+    }
+
     private companion object {
         const val KEY_WIFI_ONLY = "wifi_only"
         const val KEY_CHARGING_ONLY = "charging_only"
         const val KEY_CHARGING_MIGRATED = "charging_default_migrated"
+        const val KEY_THEME_MODE = "theme_mode"
     }
 }

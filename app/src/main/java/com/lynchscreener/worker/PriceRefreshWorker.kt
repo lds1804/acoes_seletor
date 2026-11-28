@@ -7,7 +7,10 @@ import com.lynchscreener.data.remote.HttpConfig
 import com.lynchscreener.data.remote.PriceClient
 import com.lynchscreener.data.repository.AssetRepository
 import com.lynchscreener.domain.model.Market
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * Fast queue: refresh the most stale quotes across both markets via
@@ -37,14 +40,18 @@ class PriceRefreshWorker(
                     } else {
                         repository.markError(asset.ticker, "Sem cotação disponível")
                     }
+                } catch (e: CancellationException) {
+                    withContext(NonCancellable) { repository.resetIfSyncing(asset.ticker) }
+                    throw e
                 } catch (e: Exception) {
                     repository.markError(asset.ticker, e.message ?: "Erro de cotação")
+                } finally {
+                    withContext(NonCancellable) { repository.resetIfSyncing(asset.ticker) }
                 }
                 delay(HttpConfig.PRICE_MIN_INTERVAL_MS)
             }
         }
 
-        // Self-chain while some tickers still lack a price.
         val pending = repository.countPendingPrices()
         if (succeeded > 0 && pending > 0) {
             SyncEventLog.log("Cotações: $pending restantes — enfileirando próximo lote")
@@ -52,6 +59,8 @@ class PriceRefreshWorker(
         }
 
         Result.success()
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         SyncEventLog.log("Cotações: falha — ${e.message ?: e.javaClass.simpleName}")
         Result.retry()

@@ -11,6 +11,7 @@ import com.lynchscreener.worker.SyncEventLog
 import com.lynchscreener.worker.SyncScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -24,6 +25,8 @@ class LynchScreenerApp : Application() {
 
     lateinit var container: AppContainer
         private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -41,15 +44,9 @@ class LynchScreenerApp : Application() {
         migrateScoringIfNeeded()
     }
 
-    /**
-     * Triggers the first sync only when the database is actually empty.
-     *
-     * The check is what makes the recovery work: a chain whose jobs were all
-     * cancelled (battery, no Wi-Fi, Doze) leaves the "done" flag set with an empty
-     * table, and the app would never try again.
-     */
     private fun startInitialSyncIfNeeded() {
-        CoroutineScope(Dispatchers.IO).launch {
+        appScope.launch {
+            runCatching { container.repository.resetStuckSyncing() }
             val brWithPrice = runCatching {
                 container.repository.countWithPrice(Market.BR)
             }.getOrDefault(0)
@@ -57,28 +54,17 @@ class LynchScreenerApp : Application() {
         }
     }
 
-    /**
-     * Re-scores everything persisted by an older engine version.
-     *
-     * Rule changes (PEGY cap, score ceilings, bank/insurer exception) only reach
-     * new data otherwise, leaving the ranking with numbers produced by rules that
-     * no longer exist. Runs in the background; the portfolio table is untouched.
-     */
     private fun migrateScoringIfNeeded() {
         val prefs = getSharedPreferences("sync_state", MODE_PRIVATE)
         val stored = prefs.getInt(KEY_SCORING_VERSION, 0)
         val current = LynchScoringEngine.SCORING_ENGINE_VERSION
         if (stored >= current) return
 
-        CoroutineScope(Dispatchers.IO).launch {
-            val rescored = runCatching { container.repository.rescoreAll() }.getOrNull()
-            if (rescored == null) return@launch
+        appScope.launch {
+            val rescored = runCatching { container.repository.rescoreAll() }.getOrNull() ?: return@launch
             SyncEventLog.log("Motor de score v$current: $rescored ativos recalculados")
             prefs.edit().putInt(KEY_SCORING_VERSION, current).apply()
 
-            // A rebuilt rule set may have invalidated a CVM series (stale balance
-            // from the package merge). Re-ingest right away instead of waiting for
-            // the weekly window, otherwise the ranking keeps the broken multiples.
             val pending = runCatching {
                 container.repository.countPendingEarnings()
             }.getOrDefault(0)

@@ -26,6 +26,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.lynchscreener.di.AppContainer
 import com.lynchscreener.ui.detail.DetailViewModel
+import com.lynchscreener.ui.portfolio.PortfolioViewModel
 import com.lynchscreener.ui.ranking.RankingViewModel
 import com.lynchscreener.ui.screens.PortfolioScreen
 import com.lynchscreener.ui.screens.RankingScreen
@@ -108,7 +109,11 @@ fun AppNavHost(container: AppContainer) {
                 SyncScreen(viewModel = vm)
             }
             composable(Routes.PORTFOLIO) {
-                PortfolioScreen()
+                val vm: PortfolioViewModel = viewModel(factory = factory)
+                PortfolioScreen(
+                    viewModel = vm,
+                    onCompanyClick = { navController.navigate(Routes.detail(it)) },
+                )
             }
             composable(
                 route = Routes.DETAIL,

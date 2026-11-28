@@ -13,7 +13,9 @@ import com.lynchscreener.data.remote.HttpConfig.CVM_USER_AGENT
 import com.lynchscreener.data.remote.dto.CvmCompanyRaw
 import com.lynchscreener.data.remote.dto.EarningsBasis
 import java.io.File
+import java.time.LocalDate
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 
 /**
@@ -49,34 +51,44 @@ class CvmClient(
      * so debentures and BDRs registered in the same file are ignored.
      */
     suspend fun fetchTickerToCnpj(
-        fcaYear: Int = CVM_DFP_YEARS.first(),
+        fcaYear: Int = LocalDate.now().year,
         onBytes: (Long, Long) -> Unit = { _, _ -> },
     ): Map<String, String> {
-        val zip = download(CVM_FCA_TICKERS.format(fcaYear), "fca_$fcaYear", onBytes)
-        return zip.use { zf ->
-            val entryName = CVM_FCA_TICKERS_CSV.format(fcaYear)
-            val entry = zf.getEntry(entryName) ?: return emptyMap()
-            zf.getInputStream(entry).reader(Charsets.ISO_8859_1).buffered().useLines { lines ->
-                val map = mutableMapOf<String, String>()
-                var idx: CsvIndex? = null
-                for (line in lines) {
-                    if (idx == null) {
-                        idx = CsvIndex.parse(line)
-                        continue
+        val candidates = listOf(fcaYear, fcaYear - 1).distinct()
+        var lastError: Exception? = null
+        for (year in candidates) {
+            try {
+                return withZip(CVM_FCA_TICKERS.format(year), "fca_$year", onBytes) { zf ->
+                    val entryName = CVM_FCA_TICKERS_CSV.format(year)
+                    val entry = zf.getEntry(entryName) ?: return@withZip emptyMap()
+                    zf.getInputStream(entry).reader(Charsets.ISO_8859_1).buffered().useLines { lines ->
+                        val map = mutableMapOf<String, String>()
+                        var idx: CsvIndex? = null
+                        for (line in lines) {
+                            if (idx == null) {
+                                idx = CsvIndex.parse(line)
+                                continue
+                            }
+                            if (line.isBlank()) continue
+                            val cells = splitCsv(line)
+                            if (cells.size < idx.size) continue
+                            val assetType = cells.getOrNull(idx.assetType) ?: continue
+                            if (!assetType.contains("Ações", ignoreCase = true)) continue
+                            val ticker = cells.getOrNull(idx.ticker)?.trim().orEmpty()
+                            val cnpj = cells.getOrNull(idx.cnpj)?.trim().orEmpty()
+                            if (ticker.isBlank() || cnpj.isBlank()) continue
+                            map[ticker.uppercase()] = cnpj
+                        }
+                        map
                     }
-                    if (line.isBlank()) continue
-                    val cells = splitCsv(line)
-                    if (cells.size < idx.size) continue
-                    val assetType = cells.getOrNull(idx.assetType) ?: continue
-                    if (!assetType.contains("Ações", ignoreCase = true)) continue
-                    val ticker = cells.getOrNull(idx.ticker)?.trim().orEmpty()
-                    val cnpj = cells.getOrNull(idx.cnpj)?.trim().orEmpty()
-                    if (ticker.isBlank() || cnpj.isBlank()) continue
-                    map[ticker.uppercase()] = cnpj
                 }
-                map
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
             }
         }
+        throw lastError ?: IllegalStateException("Falha ao baixar FCA da CVM")
     }
 
     /**
@@ -104,46 +116,46 @@ class CvmClient(
 
         for (year in years) {
             onProgress("DFP $year: baixando…")
-            val zip = try {
-                download(CVM_DFP_ZIP.format(year), "dfp_$year", onBytes)
+            try {
+                withZip(CVM_DFP_ZIP.format(year), "dfp_$year", onBytes) { zf ->
+                    onProgress("DFP $year: processando DRE…")
+                    collectRows(zf, CVM_DFP_DRE_CSV.format(year), cnpjs, incomeRows) { row ->
+                        row.description in NET_INCOME_DESCRIPTIONS ||
+                            row.description == CONTROLLERS_DESCRIPTION
+                    }
+                    onProgress("DFP $year: processando balanço…")
+                    collectRows(zf, CVM_DFP_BPP_CSV.format(year), cnpjs, equityRows) { row ->
+                        row.description in EQUITY_DESCRIPTIONS ||
+                            row.description in CONTROLLERS_EQUITY_DESCRIPTIONS ||
+                            row.description in NON_CONTROLLING_EQUITY_DESCRIPTIONS
+                    }
+                }
+                onProgress("DFP $year: concluído")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 onProgress("DFP $year: falhou (${e.message})")
-                continue
             }
-            zip.use { zf ->
-                onProgress("DFP $year: processando DRE…")
-                collectRows(zf, CVM_DFP_DRE_CSV.format(year), cnpjs, incomeRows) { row ->
-                    row.description in NET_INCOME_DESCRIPTIONS ||
-                        row.description == CONTROLLERS_DESCRIPTION
-                }
-                onProgress("DFP $year: processando balanço…")
-                collectRows(zf, CVM_DFP_BPP_CSV.format(year), cnpjs, equityRows) { row ->
-                    row.description in EQUITY_DESCRIPTIONS ||
-                        row.description in CONTROLLERS_EQUITY_DESCRIPTIONS ||
-                        row.description in NON_CONTROLLING_EQUITY_DESCRIPTIONS
-                }
-            }
-            onProgress("DFP $year: concluído")
         }
 
         // Quarterly filings: the only way to reach the current trailing-twelve-month
         // window instead of "last closed fiscal year vs. the one before".
         for (year in itrYears) {
             onProgress("ITR $year: baixando…")
-            val zip = try {
-                download(CVM_ITR_ZIP.format(year), "itr_$year", onBytes)
+            try {
+                withZip(CVM_ITR_ZIP.format(year), "itr_$year", onBytes) { zf ->
+                    onProgress("ITR $year: processando DRE…")
+                    collectPeriodRows(zf, CVM_ITR_DRE_CSV.format(year), cnpjs, periodRows) { row ->
+                        row.description in NET_INCOME_DESCRIPTIONS ||
+                            row.description == CONTROLLERS_DESCRIPTION
+                    }
+                }
+                onProgress("ITR $year: concluído")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 onProgress("ITR $year: falhou (${e.message})")
-                continue
             }
-            zip.use { zf ->
-                onProgress("ITR $year: processando DRE…")
-                collectPeriodRows(zf, CVM_ITR_DRE_CSV.format(year), cnpjs, periodRows) { row ->
-                    row.description in NET_INCOME_DESCRIPTIONS ||
-                        row.description == CONTROLLERS_DESCRIPTION
-                }
-            }
-            onProgress("ITR $year: concluído")
         }
 
         val all = incomeRows.keys + equityRows.keys + periodRows.keys
@@ -165,7 +177,7 @@ class CvmClient(
     // ---------------------------------------------------------------------
 
     /** One row of a filing, keeping the exercise period so quarters can be told apart. */
-    private data class PeriodRow(
+    internal data class PeriodRow(
         val code: String,
         val description: String,
         val value: Double,
@@ -181,6 +193,7 @@ class CvmClient(
         filter: (PeriodRow) -> Boolean,
     ) {
         val entry = zf.getEntry(entryName) ?: return
+        val lockedEnds = target.mapValues { it.value.keys.toSet() }
         zf.getInputStream(entry).reader(Charsets.ISO_8859_1).buffered().useLines { lines ->
             var idx: CsvIndex? = null
             for (line in lines) {
@@ -197,6 +210,7 @@ class CvmClient(
 
                 val end = cells.getOrNull(idx.endDate)?.trim().orEmpty()
                 if (end.isBlank()) continue
+                if (lockedEnds[cnpj]?.contains(end) == true) continue
                 val raw = cells.getOrNull(idx.value)?.trim()?.toDoubleOrNull() ?: continue
                 val scale = scaleFactor(cells.getOrNull(idx.scale))
 
@@ -225,32 +239,56 @@ class CvmClient(
      * which, and a missing isolated row is obtained by subtracting the previous
      * YTD (all under the same account, so the subtraction is meaningful).
      */
-    private fun resolveQuarters(byEnd: Map<String, MutableList<PeriodRow>>): Map<String, Double> {
-        val isolated = mutableMapOf<String, Double>()
-        val ytd = mutableMapOf<String, Double>()
+    internal fun resolveQuarters(byEnd: Map<String, List<PeriodRow>>): Map<String, Double> {
+        val isolated = LinkedHashMap<String, Double>()
+        // start date (fiscal-year beginning) -> end date -> accumulated value
+        val accumulatedByStart = HashMap<String, MutableMap<String, Double>>()
 
         for ((end, rows) in byEnd) {
-            val grouped = rows.groupBy { CvmPeriod.monthsBetween(it.start, it.end) ?: -1 }
-            for ((months, group) in grouped) {
+            val bySpan = rows.groupBy { row ->
+                val months = CvmPeriod.monthsBetween(row.start, row.end) ?: -1
+                row.start to months
+            }
+            for (((start, months), group) in bySpan) {
                 val value = resolvePeriodIncome(group) ?: continue
                 when {
-                    months in 1..4 -> isolated[end] = value
-                    months in 5..11 -> ytd[end] = value
+                    months in 2..4 -> {
+                        isolated.putIfAbsent(end, value)
+                        if (start.isNotBlank()) {
+                            accumulatedByStart.getOrPut(start) { HashMap() }
+                                .putIfAbsent(end, value)
+                        }
+                    }
+                    months in 5..11 && start.isNotBlank() -> {
+                        accumulatedByStart.getOrPut(start) { HashMap() }
+                            .putIfAbsent(end, value)
+                    }
                 }
             }
         }
 
-        // Fill gaps: Q2 = YTD(6m) − YTD(3m), Q3 = YTD(9m) − YTD(6m).
-        for ((end, value) in ytd.toSortedMap()) {
-            if (isolated.containsKey(end)) continue
-            val previousEnd = previousQuarterEnd(end) ?: continue
-            val previous = ytd[previousEnd] ?: continue
-            isolated[end] = value - previous
+        // Fill gaps within each fiscal year (grouped by DT_INI_EXERC), so both
+        // calendar-year companies and non-calendar filers (RAIZ4/SMTO3/CAML3)
+        // subtract consecutive YTD snapshots from the SAME fiscal year.
+        for ((_, endToAcc) in accumulatedByStart) {
+            val sorted = endToAcc.entries.sortedBy { it.key }
+            for (i in 1 until sorted.size) {
+                val prev = sorted[i - 1]
+                val curr = sorted[i]
+                if (isolated.containsKey(curr.key)) continue
+                val stepMonths = CvmPeriod.monthsBetween(prev.key, curr.key)?.minus(1)
+                if (stepMonths != null && stepMonths in 2..4) {
+                    isolated[curr.key] = curr.value - prev.value
+                }
+            }
         }
 
-        return isolated.entries
-            .mapNotNull { (end, value) -> quarterKey(end)?.let { it to value } }
-            .toMap()
+        val out = LinkedHashMap<String, Double>()
+        for ((end, value) in isolated) {
+            val key = quarterKey(end) ?: continue
+            out.putIfAbsent(key, value)
+        }
+        return out
     }
 
     /** Net income of one period, preferring the parent-company slice. */
@@ -268,28 +306,7 @@ class CvmClient(
         }
     }
 
-    private fun quarterKey(end: String): String? {
-        val year = CvmPeriod.fiscalYear(end) ?: return null
-        val month = end.substring(5, 7).toIntOrNull() ?: return null
-        val quarter = when (month) {
-            3 -> 1
-            6 -> 2
-            9 -> 3
-            12 -> 4
-            else -> return null
-        }
-        return "${year}Q$quarter"
-    }
-
-    private fun previousQuarterEnd(end: String): String? {
-        val year = CvmPeriod.fiscalYear(end) ?: return null
-        return when (end.substring(5, 7).toIntOrNull()) {
-            6 -> "$year-03-31"
-            9 -> "$year-06-30"
-            12 -> "$year-09-30"
-            else -> null
-        }
-    }
+    internal fun quarterKey(end: String): String? = Companion.quarterKey(end)
 
     // ---------------------------------------------------------------------
     // CSV reading
@@ -313,6 +330,7 @@ class CvmClient(
         filter: (Row) -> Boolean,
     ) {
         val entry = zf.getEntry(entryName) ?: return
+        val lockedYears = target.mapValues { it.value.keys.toSet() }
         zf.getInputStream(entry).reader(Charsets.ISO_8859_1).buffered().useLines { lines ->
             var idx: CsvIndex? = null
             for (line in lines) {
@@ -338,6 +356,7 @@ class CvmClient(
                     continue
                 }
                 val fy = CvmPeriod.fiscalYear(end) ?: continue
+                if (lockedYears[cnpj]?.contains(fy) == true) continue
 
                 val value = cells.getOrNull(idx.value)?.trim()?.toDoubleOrNull() ?: continue
                 val scale = scaleFactor(cells.getOrNull(idx.scale))
@@ -443,19 +462,24 @@ class CvmClient(
         return EquityResolution(latestYear, value)
     }
 
-    private suspend fun download(
+    /**
+     * Streams [url] into a temporary ZIP in [cacheDir], passes it to [block],
+     * and deletes the file immediately afterwards so multi-year CVM imports
+     * never accumulate 300+ MB on disk.
+     */
+    private suspend inline fun <R> withZip(
         url: String,
         name: String,
-        onBytes: (Long, Long) -> Unit = { _, _ -> },
-    ): ZipFile {
+        noinline onBytes: (Long, Long) -> Unit = { _, _ -> },
+        block: (ZipFile) -> R,
+    ): R {
         if (!cacheDir.exists()) cacheDir.mkdirs()
         val file = File(cacheDir, "$name.zip")
         try {
             client.downloadTo(url, file, mapOf("User-Agent" to CVM_USER_AGENT), onBytes)
-            return ZipFile(file)
-        } catch (e: Exception) {
+            return ZipFile(file).use(block)
+        } finally {
             file.delete()
-            throw e
         }
     }
 
@@ -502,7 +526,16 @@ class CvmClient(
         }
     }
 
-    private companion object {
+    internal companion object {
+        /** Maps any period end date (`YYYY-MM-dd`) to its calendar quarter `YYYYQn`. */
+        fun quarterKey(end: String): String? {
+            if (end.length < 7) return null
+            val year = CvmPeriod.fiscalYear(end) ?: return null
+            val month = end.substring(5, 7).toIntOrNull() ?: return null
+            if (month !in 1..12) return null
+            val quarter = (month - 1) / 3 + 1
+            return "${year}Q$quarter"
+        }
         /**
          * Consolidated bottom line of the income statement (DRE). The code
          * varies by filing regime, so we match the description.

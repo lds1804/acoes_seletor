@@ -10,10 +10,13 @@ import com.lynchscreener.data.remote.parser.FundamentusParser
 import com.lynchscreener.data.repository.AssetRepository
 import com.lynchscreener.domain.model.Market
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
- * Slow queue: consumes the 15 least-recently-updated B3 tickers, enriches each
+ * Slow queue: consumes the least-recently-updated B3 tickers, enriches each
  * via detalhes.php with a 1.5–2.0s delay, checkpointing `syncStatus` after
  * every ticker so progress survives process death.
  */
@@ -41,13 +44,17 @@ class B3DetailsWorker(
                 repository.applyB3Details(asset.ticker, details)
                 repository.setSynced(asset.ticker)
                 succeeded++
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { repository.resetIfSyncing(asset.ticker) }
+                throw e
             } catch (e: Exception) {
                 repository.markError(asset.ticker, e.message ?: "Erro ao detalhar")
+            } finally {
+                withContext(NonCancellable) { repository.resetIfSyncing(asset.ticker) }
             }
             delay(Random.nextLong(HttpConfig.FUNDAMENTUS_DETAIL_MIN_MS, HttpConfig.FUNDAMENTUS_DETAIL_MAX_MS))
         }
 
-        // Self-chain: keep going while there are pending tickers and we made progress.
         val pending = repository.countPendingFundamentals(Market.BR)
         if (succeeded > 0 && pending > 0) {
             SyncEventLog.log("B3 Detalhes: $pending restantes — enfileirando próximo lote")
@@ -57,6 +64,8 @@ class B3DetailsWorker(
         }
 
         Result.success()
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         SyncEventLog.log("B3 Detalhes: falha — ${e.message ?: e.javaClass.simpleName}")
         Result.retry()

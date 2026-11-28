@@ -8,12 +8,14 @@ import com.lynchscreener.data.remote.SecClient
 import com.lynchscreener.data.remote.parser.SecCompanyFactsParser
 import com.lynchscreener.data.repository.AssetRepository
 import com.lynchscreener.domain.model.Market
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
- * Slow queue: consumes up to 20 stale US companies (balances older than
- * ~75 days), fetches SEC company facts at ~3 req/s, and discards the raw JSON
- * immediately (parser extracts only the fields we keep).
+ * Slow queue: consumes stale US companies (balances older than ~75 days),
+ * fetches SEC company facts at ~3 req/s, and discards the raw JSON immediately.
  */
 class SecBalancesWorker(
     appContext: Context,
@@ -36,13 +38,17 @@ class SecBalancesWorker(
                 repository.applySecFundamentals(asset.ticker, sec)
                 repository.setSynced(asset.ticker)
                 succeeded++
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { repository.resetIfSyncing(asset.ticker) }
+                throw e
             } catch (e: Exception) {
                 repository.markError(asset.ticker, e.message ?: "Erro SEC")
+            } finally {
+                withContext(NonCancellable) { repository.resetIfSyncing(asset.ticker) }
             }
             delay(HttpConfig.SEC_MIN_INTERVAL_MS)
         }
 
-        // Self-chain: catch up the whole US universe without waiting 6h.
         val pending = repository.countPendingFundamentals(Market.US)
         if (succeeded > 0 && pending > 0) {
             SyncEventLog.log("SEC: $pending empresas restantes — enfileirando próximo lote")
@@ -52,6 +58,8 @@ class SecBalancesWorker(
         }
 
         Result.success()
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         SyncEventLog.log("SEC: falha — ${e.message ?: e.javaClass.simpleName}")
         Result.retry()

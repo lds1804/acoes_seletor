@@ -1,6 +1,8 @@
 package com.lynchscreener.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
+import com.lynchscreener.data.local.AppDatabase
 import com.lynchscreener.data.local.dao.AssetDao
 import com.lynchscreener.data.local.dao.FundamentalsDao
 import com.lynchscreener.data.local.entity.AssetEntity
@@ -36,9 +38,13 @@ class AssetRepository(
     private val assetDao: AssetDao,
     private val fundamentalsDao: FundamentalsDao,
     private val engine: LynchScoringEngine,
+    private val database: AppDatabase? = null,
 ) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private suspend fun <R> tx(block: suspend () -> R): R =
+        if (database != null) database.withTransaction(block) else block()
 
     /**
      * Trailing-twelve-month summary from the stored quarterly series.
@@ -96,11 +102,20 @@ class AssetRepository(
     suspend fun nextPriceBatch(market: Market): List<AssetEntity> =
         assetDao.nextPriceBatch(market.code, HttpConfig.PRICE_BATCH)
 
+    suspend fun getAsset(ticker: String): AssetEntity? =
+        assetDao.getByTicker(ticker)
+
     suspend fun setSyncing(ticker: String) =
         assetDao.setSyncStatus(ticker, AssetEntity.SyncStatus.SYNCING)
 
     suspend fun setSynced(ticker: String) =
         assetDao.setSyncStatus(ticker, AssetEntity.SyncStatus.SYNCED)
+
+    suspend fun resetStuckSyncing(): Int =
+        assetDao.resetStuckSyncing()
+
+    suspend fun resetIfSyncing(ticker: String) =
+        assetDao.resetIfSyncing(ticker)
 
     suspend fun markError(ticker: String, message: String) =
         assetDao.markError(ticker, message)
@@ -139,7 +154,7 @@ class AssetRepository(
      * `P/L = P/VP / ROE` holds by construction instead of depending on three
      * independently scraped numbers.
      */
-    suspend fun applyEarningsBatch(tickerToData: Map<String, CvmCompanyRaw>): Int {
+    suspend fun applyEarningsBatch(tickerToData: Map<String, CvmCompanyRaw>): Int = tx {
         var updated = 0
         for ((ticker, raw) in tickerToData) {
             val asset = assetDao.getByTicker(ticker) ?: continue
@@ -233,7 +248,7 @@ class AssetRepository(
             )
             updated++
         }
-        return updated
+        updated
     }
 
     /**
@@ -426,18 +441,24 @@ class AssetRepository(
      *
      * @return number of fundamentals re-scored.
      */
-    suspend fun rescoreAll(): Int {
+    suspend fun rescoreAll(): Int = tx {
         val assets = assetDao.getAll().associateBy { it.ticker }
         val all = fundamentalsDao.getAll()
-        var rescored = 0
+        val updatedRows = ArrayList<FundamentalsEntity>(all.size)
         val stale = mutableListOf<String>()
 
         for (prev in all) {
             val asset = assets[prev.ticker] ?: continue
             val market = Market.fromCode(asset.market)
+            // Skip unseeded US placeholder rows that have no fundamentals yet.
+            val hasFundamentals = prev.pe != null || prev.roe != null ||
+                prev.netIncome12m != null || prev.equity != null || prev.pb != null
+            if (!hasFundamentals) continue
+
             // Momentum is derived from data already on disk, so a rule change is
             // picked up without downloading anything again.
             val ttm = ttmSummary(prev.quarterlyJson, prev.earningsHistoryJson)
+            val yoy = ttm.yoy ?: prev.earningsYoy
             val cap = effectiveMarketCap(
                 ticker = prev.ticker,
                 price = asset.price,
@@ -482,7 +503,7 @@ class AssetRepository(
                 cagr5y = prev.cagr5y,
                 earningsCagr5y = prev.earningsCagr5y,
                 earningsConsistent = prev.earningsConsistent,
-                earningsYoy = ttm.yoy,
+                earningsYoy = yoy,
                 netDebt = prev.netDebt,
                 totalDebt = null,
                 cashAndEquivalents = null,
@@ -493,36 +514,37 @@ class AssetRepository(
                 liquidity = prev.liquidity,
             )
             val score = engine.score(financials)
-            fundamentalsDao.upsert(
-                prev.copy(
-                    pe = pe,
-                    pb = pb,
-                    roe = roe,
-                    netIncome12m = income,
-                    earningsYoy = ttm.yoy,
-                    ttmNetIncome = ttm.ttmCurrent,
-                    ttmPrevious = ttm.ttmPrevious,
-                    ttmQuarter = ttm.latestQuarter,
-                    alertFlags = LynchFlag.toCodes(score.flags),
-                    pegy = score.pegy,
-                    netCashToMarketCap = score.netCashToMarketCap,
-                    lynchScore = score.totalScore,
-                    lynchCategory = score.category.label,
-                    breakdownJson = encodeBreakdown(score.components),
-                )
+            updatedRows += prev.copy(
+                pe = pe,
+                pb = pb,
+                roe = roe,
+                netIncome12m = income,
+                earningsYoy = yoy,
+                ttmNetIncome = ttm.ttmCurrent ?: prev.ttmNetIncome,
+                ttmPrevious = ttm.ttmPrevious ?: prev.ttmPrevious,
+                ttmQuarter = ttm.latestQuarter ?: prev.ttmQuarter,
+                alertFlags = LynchFlag.toCodes(score.flags),
+                pegy = score.pegy,
+                netCashToMarketCap = score.netCashToMarketCap,
+                lynchScore = score.totalScore,
+                lynchCategory = score.category.label,
+                breakdownJson = encodeBreakdown(score.components),
             )
-            rescored++
+        }
+
+        if (updatedRows.isNotEmpty()) {
+            fundamentalsDao.upsertAll(updatedRows)
         }
 
         if (stale.isNotEmpty()) {
-            fundamentalsDao.resetEarnings(stale)
+            stale.chunked(SQL_CHUNK).forEach { fundamentalsDao.resetEarnings(it) }
             SyncEventLog.log(
                 "Motor de score: ${stale.size} ativo(s) com base contábil defasada — " +
                     "série da CVM marcada para reingestão",
             )
         }
         fundamentalsDao.resetPreBasisEarnings()
-        return rescored
+        updatedRows.size
     }
 
     // -----------------------------------------------------------------
@@ -533,6 +555,10 @@ class AssetRepository(
     fun observeRanked(market: Market): Flow<List<RankedCompany>> =
         assetDao.observeRanked(market.code)
 
+    /** All ranked companies across both markets (for Portfolio). */
+    fun observeAllRanked(): Flow<List<RankedCompany>> =
+        assetDao.observeAllRanked()
+
     /** A single company projection (with fundamentals), or null. */
     fun observeCompany(ticker: String): Flow<RankedCompany?> =
         assetDao.observeRankedByTicker(ticker)
@@ -540,6 +566,10 @@ class AssetRepository(
     /** Tickers currently failing sync (for the error log). */
     fun observeErrors(): Flow<List<AssetEntity>> =
         assetDao.observeErrors()
+
+    /** Reactive stream of sync counters (totals vs. processed). */
+    fun observeSyncSnapshot(): Flow<SyncSnapshot> =
+        assetDao.observeSyncSnapshot()
 
     /** Snapshot of sync progress (totals vs. processed) for the sync screen. */
     suspend fun syncSnapshot(): SyncSnapshot = SyncSnapshot(
@@ -563,53 +593,61 @@ class AssetRepository(
         val entries = runCatching { json.decodeFromString<List<Sp500Entry>>(text) }.getOrNull() ?: return
         if (entries.isEmpty()) return
 
-        assetDao.upsertAll(
-            entries.map { entry ->
-                AssetEntity(
-                    ticker = entry.ticker,
-                    market = Market.US.code,
-                    name = entry.name,
-                    sector = entry.sector,
-                    subsector = null,
-                    cik = entry.cik,
-                    price = null,
-                    marketCap = null,
-                    priceUpdatedAt = null,
-                    fundamentalsUpdatedAt = null,
-                    syncStatus = AssetEntity.SyncStatus.PENDING,
-                    lastError = null,
-                )
+        tx {
+            // Insert only missing tickers so existing US prices & SEC timestamps
+            // are NEVER wiped when a seed runs again.
+            assetDao.insertIgnoreAll(
+                entries.map { entry ->
+                    AssetEntity(
+                        ticker = entry.ticker,
+                        market = Market.US.code,
+                        name = entry.name,
+                        sector = entry.sector,
+                        subsector = null,
+                        cik = entry.cik,
+                        price = null,
+                        marketCap = null,
+                        priceUpdatedAt = null,
+                        fundamentalsUpdatedAt = null,
+                        syncStatus = AssetEntity.SyncStatus.PENDING,
+                        lastError = null,
+                    )
+                }
+            )
+            // Backfill metadata (CIK/sector/name) if the bundled file changed.
+            for (entry in entries) {
+                assetDao.updateSeedMetadata(entry.ticker, entry.name, entry.sector, entry.cik)
             }
-        )
 
-        // Placeholder fundamentals so the US list is visible immediately after
-        // the seed. IGNORE keeps any fundamentals already collected from SEC.
-        fundamentalsDao.insertIgnoreAll(
-            entries.map { entry ->
-                FundamentalsEntity(
-                    ticker = entry.ticker,
-                    pe = null,
-                    pb = null,
-                    roe = null,
-                    roic = null,
-                    dividendYield = null,
-                    cagr5y = null,
-                    pegy = null,
-                    netDebt = null,
-                    netCashToMarketCap = null,
-                    equity = null,
-                    netIncome12m = null,
-                    sharesOutstanding = null,
-                    dividendPerShare = null,
-                    liquidity = null,
-                    lynchScore = 0,
-                    lynchCategory = LynchCategory.UNRATED.label,
-                    overallRank = null,
-                    sectorRank = null,
-                    breakdownJson = null,
-                )
-            }
-        )
+            // Placeholder fundamentals so the US list is visible immediately after
+            // the seed. IGNORE keeps any fundamentals already collected from SEC.
+            fundamentalsDao.insertIgnoreAll(
+                entries.map { entry ->
+                    FundamentalsEntity(
+                        ticker = entry.ticker,
+                        pe = null,
+                        pb = null,
+                        roe = null,
+                        roic = null,
+                        dividendYield = null,
+                        cagr5y = null,
+                        pegy = null,
+                        netDebt = null,
+                        netCashToMarketCap = null,
+                        equity = null,
+                        netIncome12m = null,
+                        sharesOutstanding = null,
+                        dividendPerShare = null,
+                        liquidity = null,
+                        lynchScore = 0,
+                        lynchCategory = LynchCategory.UNRATED.label,
+                        overallRank = null,
+                        sectorRank = null,
+                        breakdownJson = null,
+                    )
+                }
+            )
+        }
     }
 
     // -----------------------------------------------------------------
@@ -620,14 +658,33 @@ class AssetRepository(
         val valid = rows.filter { it.liquidity != null && it.liquidity >= HttpConfig.MIN_B3_LIQUIDITY }
         if (valid.isEmpty()) return 0
 
-        val tickers = valid.map { it.ticker }
-        val prevAssets = assetDao.getByMarket(Market.BR.code).associateBy { it.ticker }
-        val prevFunds = fundamentalsDao.getByTickers(tickers).associateBy { it.ticker }
-        val now = System.currentTimeMillis()
+        return tx {
+            val tickers = valid.map { it.ticker }
+            val tickerSet = tickers.toHashSet()
+            val prevAssets = assetDao.getByMarket(Market.BR.code).associateBy { it.ticker }
+            val prevFunds = tickers.chunked(SQL_CHUNK)
+                .flatMap { fundamentalsDao.getByTickers(it) }
+                .associateBy { it.ticker }
+            val now = System.currentTimeMillis()
 
-        assetDao.upsertAll(
-            valid.map { row ->
+            // Prune delisted / newly illiquid papers only when the scraped universe
+            // looks healthy (>= 100 liquid stocks), preventing accidental wipes.
+            if (valid.size >= MIN_VALID_B3_UNIVERSE) {
+                val dropped = prevAssets.keys.filter { it !in tickerSet }
+                dropped.chunked(SQL_CHUNK).forEach { assetDao.deleteByTickers(it) }
+            }
+
+            val updatedAssets = valid.map { row ->
                 val prev = prevAssets[row.ticker]
+                val prevFund = prevFunds[row.ticker]
+                val price = row.price
+                val scaledCap = when {
+                    price != null && price > 0.0 && prev?.marketCap != null &&
+                        prev.price != null && prev.price > 0.0 ->
+                        prev.marketCap * (price / prev.price)
+                    else -> Units.marketCap(row.ticker, price, prevFund?.sharesOutstanding)
+                        ?: prev?.marketCap
+                }
                 AssetEntity(
                     ticker = row.ticker,
                     market = Market.BR.code,
@@ -635,97 +692,118 @@ class AssetRepository(
                     sector = prev?.sector,
                     subsector = prev?.subsector,
                     cik = null,
-                    price = row.price,
-                    marketCap = prev?.marketCap,
+                    price = price,
+                    marketCap = scaledCap,
                     priceUpdatedAt = now,
                     fundamentalsUpdatedAt = prev?.fundamentalsUpdatedAt,
                     syncStatus = AssetEntity.SyncStatus.SYNCED,
                     lastError = null,
                 )
             }
-        )
+            val capByTicker = updatedAssets.associate { it.ticker to it.marketCap }
+            assetDao.upsertAll(updatedAssets)
 
-        fundamentalsDao.upsertAll(
-            valid.mapNotNull { row ->
-                val prev = prevFunds[row.ticker]
-                val financials = Financials(
-                    ticker = row.ticker,
-                    market = Market.BR,
-                    sector = prevAssets[row.ticker]?.sector,
-                    subsector = prevAssets[row.ticker]?.subsector,
-                    price = row.price ?: 0.0,
-                    pe = row.pe,
-                    pb = row.pb,
-                    roe = row.roe,
-                    roic = row.roic,
-                    dividendYield = row.dividendYield,
-                    cagr5y = row.cagr5y,
-                    earningsCagr5y = prev?.earningsCagr5y,
-                    earningsConsistent = prev?.earningsConsistent,
-                    earningsYoy = ttmSummary(prev?.quarterlyJson, prev?.earningsHistoryJson).yoy,
-                    netDebt = prev?.netDebt,
-                    totalDebt = null,
-                    cashAndEquivalents = null,
-                    equity = prev?.equity,
-                    netIncome12m = prev?.netIncome12m,
-                    sharesOutstanding = prev?.sharesOutstanding,
-                    marketCap = prevAssets[row.ticker]?.marketCap,
-                    liquidity = row.liquidity,
-                )
-                val score = engine.score(financials)
-                FundamentalsEntity(
-                    ticker = row.ticker,
-                    pe = row.pe,
-                    pb = row.pb,
-                    roe = row.roe,
-                    roic = row.roic,
-                    dividendYield = row.dividendYield,
-                    cagr5y = row.cagr5y,
-                    earningsCagr5y = prev?.earningsCagr5y,
-                    earningsConsistent = prev?.earningsConsistent,
-                    earningsHistoryJson = prev?.earningsHistoryJson,
-                    equityControllers = prev?.equityControllers,
-                    earningsBasis = prev?.earningsBasis,
-                    earningsYoy = ttmSummary(prev?.quarterlyJson, prev?.earningsHistoryJson).yoy,
-                    quarterlyJson = prev?.quarterlyJson,
-                    ttmNetIncome = prev?.ttmNetIncome,
-                    ttmPrevious = prev?.ttmPrevious,
-                    ttmQuarter = prev?.ttmQuarter,
-                    alertFlags = LynchFlag.toCodes(score.flags),
-                    pegy = score.pegy,
-                    netDebt = prev?.netDebt,
-                    netCashToMarketCap = score.netCashToMarketCap,
-                    equity = prev?.equity,
-                    netIncome12m = prev?.netIncome12m,
-                    sharesOutstanding = prev?.sharesOutstanding,
-                    // Fundamentus only gives the DY ratio; derive trailing DPS so
-                    // DY can be recalculated when the price moves.
-                    dividendPerShare = deriveDps(row.dividendYield, row.price, prev?.dividendPerShare),
-                    liquidity = row.liquidity,
-                    lynchScore = score.totalScore,
-                    lynchCategory = score.category.label,
-                    overallRank = null,
-                    sectorRank = null,
-                    breakdownJson = encodeBreakdown(score.components),
-                )
-            }
-        )
-        return valid.size
+            fundamentalsDao.upsertAll(
+                valid.map { row ->
+                    val prev = prevFunds[row.ticker]
+                    val cap = capByTicker[row.ticker]
+                    // Preserve CVM parent-company / TTM basis when already ingested,
+                    // rescaling P/L and P/VP to the new price instead of overwriting
+                    // them with Fundamentus' mixed-basis numbers.
+                    val hasCvmBasis = prev != null &&
+                        prev.earningsBasis != null &&
+                        prev.netIncome12m != null && prev.netIncome12m > 0.0 &&
+                        prev.equity != null && prev.equity > 0.0 &&
+                        cap != null && cap > 0.0
+                    val pe = if (hasCvmBasis) cap!! / prev!!.netIncome12m!! else row.pe
+                    val pb = if (hasCvmBasis) cap!! / prev!!.equity!! else row.pb
+                    val roe = if (hasCvmBasis) prev!!.netIncome12m!! / prev.equity!! else row.roe
+                    val yoy = ttmSummary(prev?.quarterlyJson, prev?.earningsHistoryJson).yoy
+                        ?: prev?.earningsYoy
+                    // Do not let revenue CAGR stand in for earnings growth when CVM
+                    // already proved the company is losing money / inconsistent.
+                    val revCagr = if (
+                        prev?.earningsHistoryJson != null && prev.earningsHistoryJson != "{}" &&
+                        prev.earningsCagr5y == null && prev.earningsConsistent == false
+                    ) {
+                        null
+                    } else {
+                        row.cagr5y
+                    }
+
+                    val financials = Financials(
+                        ticker = row.ticker,
+                        market = Market.BR,
+                        sector = prevAssets[row.ticker]?.sector,
+                        subsector = prevAssets[row.ticker]?.subsector,
+                        price = row.price ?: 0.0,
+                        pe = pe,
+                        pb = pb,
+                        roe = roe,
+                        roic = row.roic,
+                        dividendYield = row.dividendYield,
+                        cagr5y = revCagr,
+                        earningsCagr5y = prev?.earningsCagr5y,
+                        earningsConsistent = prev?.earningsConsistent,
+                        earningsYoy = yoy,
+                        netDebt = prev?.netDebt,
+                        totalDebt = null,
+                        cashAndEquivalents = null,
+                        equity = prev?.equity,
+                        netIncome12m = prev?.netIncome12m,
+                        sharesOutstanding = prev?.sharesOutstanding,
+                        marketCap = cap,
+                        liquidity = row.liquidity,
+                    )
+                    val score = engine.score(financials)
+                    FundamentalsEntity(
+                        ticker = row.ticker,
+                        pe = pe,
+                        pb = pb,
+                        roe = roe,
+                        roic = row.roic,
+                        dividendYield = row.dividendYield,
+                        cagr5y = row.cagr5y,
+                        earningsCagr5y = prev?.earningsCagr5y,
+                        earningsConsistent = prev?.earningsConsistent,
+                        earningsHistoryJson = prev?.earningsHistoryJson,
+                        equityControllers = prev?.equityControllers,
+                        earningsBasis = prev?.earningsBasis,
+                        earningsYoy = yoy,
+                        quarterlyJson = prev?.quarterlyJson,
+                        ttmNetIncome = prev?.ttmNetIncome,
+                        ttmPrevious = prev?.ttmPrevious,
+                        ttmQuarter = prev?.ttmQuarter,
+                        alertFlags = LynchFlag.toCodes(score.flags),
+                        pegy = score.pegy,
+                        netDebt = prev?.netDebt,
+                        netCashToMarketCap = score.netCashToMarketCap,
+                        equity = prev?.equity,
+                        netIncome12m = prev?.netIncome12m,
+                        sharesOutstanding = prev?.sharesOutstanding,
+                        dividendPerShare = deriveDps(row.dividendYield, row.price, prev?.dividendPerShare),
+                        liquidity = row.liquidity,
+                        lynchScore = score.totalScore,
+                        lynchCategory = score.category.label,
+                        overallRank = null,
+                        sectorRank = null,
+                        breakdownJson = encodeBreakdown(score.components),
+                    )
+                }
+            )
+            valid.size
+        }
     }
 
     // -----------------------------------------------------------------
     // B3: details enrichment (slow queue)
     // -----------------------------------------------------------------
 
-    suspend fun applyB3Details(ticker: String, details: B3Details): Boolean {
-        val asset = assetDao.getByTicker(ticker) ?: return false
+    suspend fun applyB3Details(ticker: String, details: B3Details): Boolean = tx {
+        val asset = assetDao.getByTicker(ticker) ?: return@tx false
         val prev = fundamentalsDao.getByTicker(ticker)
 
         val price = asset.price
-        // Unit certificates are quoted per certificate (1 ON + 2 PN for BPAC11)
-        // while the share count is per individual share. `individualShares` settles
-        // which convention the source used, so the cap and the count stored here
-        // agree with each other for every reader.
         val normalizedShares =
             Units.individualShares(ticker, price, details.marketCap, details.shares)
         val marketCap = details.marketCap
@@ -735,19 +813,22 @@ class AssetRepository(
             ?: Units.sharesFromMarketCap(ticker, details.marketCap, price)
             ?: prev?.sharesOutstanding
 
-        // Fundamentus' "Lucro Líquido" cell is a period figure for some companies
-        // (a single quarter), which made P/L and the income disagree by 3–4x.
-        // Trust the P/L multiple and derive the 12-month figure when they diverge.
+        // Keep CVM parent-company equity & TTM income when already ingested so
+        // B3DetailsWorker never overwrites audited CVM figures with Fundamentus'.
+        val hasCvmBasis = prev?.earningsBasis != null &&
+            prev.netIncome12m != null && prev.equity != null
         val implied = impliedIncome(prev?.pe, marketCap)
-        val reportedIncome = details.netIncome12m ?: prev?.netIncome12m
+        val reportedIncome = if (hasCvmBasis) prev?.netIncome12m else (details.netIncome12m ?: prev?.netIncome12m)
         val netIncome = when {
+            hasCvmBasis -> prev?.netIncome12m
             implied == null || implied <= 0.0 -> reportedIncome
             reportedIncome == null || reportedIncome <= 0.0 -> implied
             kotlin.math.abs(reportedIncome / implied - 1.0) > 0.15 -> implied
             else -> reportedIncome
         }
 
-        val equity = details.equity ?: prev?.equity
+        val equity = if (hasCvmBasis) prev?.equity else (details.equity ?: prev?.equity)
+        val yoy = ttmSummary(prev?.quarterlyJson, prev?.earningsHistoryJson).yoy ?: prev?.earningsYoy
         val financials = Financials(
             ticker = ticker,
             market = Market.BR,
@@ -762,7 +843,7 @@ class AssetRepository(
             cagr5y = prev?.cagr5y,
             earningsCagr5y = prev?.earningsCagr5y,
             earningsConsistent = prev?.earningsConsistent,
-            earningsYoy = ttmSummary(prev?.quarterlyJson, prev?.earningsHistoryJson).yoy,
+            earningsYoy = yoy,
             netDebt = details.netDebt ?: prev?.netDebt,
             totalDebt = null,
             cashAndEquivalents = details.cash,
@@ -797,7 +878,7 @@ class AssetRepository(
                 earningsHistoryJson = prev?.earningsHistoryJson,
                 equityControllers = prev?.equityControllers,
                 earningsBasis = prev?.earningsBasis,
-                earningsYoy = ttmSummary(prev?.quarterlyJson, prev?.earningsHistoryJson).yoy,
+                earningsYoy = yoy,
                 quarterlyJson = prev?.quarterlyJson,
                 ttmNetIncome = prev?.ttmNetIncome,
                 ttmPrevious = prev?.ttmPrevious,
@@ -820,46 +901,67 @@ class AssetRepository(
                 breakdownJson = encodeBreakdown(score.components),
             )
         )
-        return true
+        true
     }
 
     // -----------------------------------------------------------------
     // US: SEC balances (slow queue)
     // -----------------------------------------------------------------
 
-    suspend fun applySecFundamentals(ticker: String, sec: SecFundamentals): Boolean {
-        val asset = assetDao.getByTicker(ticker) ?: return false
+    suspend fun applySecFundamentals(ticker: String, sec: SecFundamentals): Boolean = tx {
+        val asset = assetDao.getByTicker(ticker) ?: return@tx false
         val prev = fundamentalsDao.getByTicker(ticker)
 
         val price = asset.price
         val shares = sec.sharesOutstanding ?: prev?.sharesOutstanding
         val marketCap = when {
-            price != null && shares != null -> price * shares
+            price != null && price > 0.0 && shares != null && shares > 0.0 -> price * shares
             else -> asset.marketCap
         }
-        val netIncome = sec.netIncomeHistory.lastOrNull() ?: prev?.netIncome12m
+
+        val earningsFromMap = if (sec.netIncomeByYear.isNotEmpty()) {
+            CvmEarnings.from(sec.netIncomeByYear)
+        } else {
+            null
+        }
+        val historyJson = if (sec.netIncomeByYear.isNotEmpty()) {
+            encodeEarnings(earningsFromMap?.netIncomeByYear ?: sec.netIncomeByYear)
+        } else {
+            prev?.earningsHistoryJson
+        }
+        val quarterlyJson = encodeQuarters(sec.quarterlyNetIncome) ?: prev?.quarterlyJson ?: "{}"
+        val ttm = ttmSummary(quarterlyJson, historyJson)
+
+        val annualIncome = sec.netIncomeHistory.lastOrNull()
+        val netIncome = ttm.ttmCurrent?.takeIf {
+            // Sanity gate against partial/broken quarterly sums vs latest 10-K.
+            annualIncome == null || annualIncome <= 0.0 ||
+                (it > 0.0 && (it / annualIncome) in 0.25..4.0)
+        } ?: annualIncome ?: prev?.netIncome12m
+
         val equity = sec.equity ?: prev?.equity
         val cash = sec.cash
         val totalDebt = sec.totalDebt
         val netCash = if (cash != null && totalDebt != null) cash - totalDebt else null
-        val netDebt = netCash?.let { -it }
+        val netDebt = netCash?.let { -it } ?: prev?.netDebt
 
-        val cagr = cagrFromNetIncome(sec.netIncomeHistory) ?: prev?.cagr5y
-        val consistent = if (sec.netIncomeHistory.size >= 2) {
+        val cagr = earningsFromMap?.cagr5y
+            ?: cagrFromNetIncome(sec.netIncomeHistory)
+            ?: prev?.earningsCagr5y
+        val consistent = earningsFromMap?.consistent ?: if (sec.netIncomeHistory.size >= 2) {
             sec.netIncomeHistory.all { it > 0.0 }
         } else {
             prev?.earningsConsistent
         }
-        // SEC already returns the annual series, so momentum is free here too.
-        val yoy = run {
+        val yoy = ttm.yoy ?: run {
             val history = sec.netIncomeHistory
-            if (history.size < 2) return@run null
+            if (history.size < 2) return@run prev?.earningsYoy
             val previous = history[history.size - 2]
             if (previous <= 0.0) null else history.last() / previous - 1.0
         }
         val roe = if (netIncome != null && equity != null && equity != 0.0) netIncome / equity else prev?.roe
-        val pe = if (netIncome != null && netIncome > 0.0 && marketCap != null) marketCap / netIncome else prev?.pe
-        val pb = if (marketCap != null && equity != null && equity != 0.0) marketCap / equity else prev?.pb
+        val pe = if (netIncome != null && netIncome > 0.0 && marketCap != null && marketCap > 0.0) marketCap / netIncome else prev?.pe
+        val pb = if (marketCap != null && marketCap > 0.0 && equity != null && equity != 0.0) marketCap / equity else prev?.pb
         val dy = if (sec.dividendPerShare != null && price != null && price > 0.0) sec.dividendPerShare / price else prev?.dividendYield
 
         val financials = Financials(
@@ -905,10 +1007,14 @@ class AssetRepository(
                 roic = prev?.roic,
                 earningsCagr5y = cagr,
                 earningsConsistent = consistent,
-                earningsHistoryJson = prev?.earningsHistoryJson,
+                earningsHistoryJson = historyJson,
                 equityControllers = prev?.equityControllers,
-                earningsBasis = prev?.earningsBasis,
+                earningsBasis = EarningsBasis.CONSOLIDATED.name,
                 earningsYoy = yoy,
+                quarterlyJson = quarterlyJson,
+                ttmNetIncome = ttm.ttmCurrent ?: netIncome,
+                ttmPrevious = ttm.ttmPrevious,
+                ttmQuarter = ttm.latestQuarter,
                 alertFlags = LynchFlag.toCodes(score.flags),
                 dividendYield = dy,
                 cagr5y = cagr,
@@ -927,7 +1033,7 @@ class AssetRepository(
                 breakdownJson = encodeBreakdown(score.components),
             )
         )
-        return true
+        true
     }
 
     // -----------------------------------------------------------------
@@ -935,85 +1041,83 @@ class AssetRepository(
     // -----------------------------------------------------------------
 
     suspend fun applyPrice(ticker: String, market: Market, price: Double, timestampSec: Long?) {
-        val asset = assetDao.getByTicker(ticker) ?: return
-        val prev = fundamentalsDao.getByTicker(ticker)
+        if (price <= 0.0 || !price.isFinite()) return
+        tx {
+            val asset = assetDao.getByTicker(ticker) ?: return@tx
+            val prev = fundamentalsDao.getByTicker(ticker)
 
-        val shares = prev?.sharesOutstanding
+            val shares = prev?.sharesOutstanding
 
-        // Name an unmapped Unit instead of silently inflating its cap 2x-5x.
-        Units.detectMultiplier(ticker, price, shares, asset.marketCap)?.let { factor ->
-            SyncEventLog.log(
-                "B3 $ticker: valor de mercado $factor vezes o informado — possível " +
-                    "Unit ausente de Units.MULTIPLIER",
-            )
-        }
+            Units.detectMultiplier(ticker, price, shares, asset.marketCap)?.let { factor ->
+                SyncEventLog.log(
+                    "B3 $ticker: valor de mercado $factor vezes o informado — possível " +
+                        "Unit ausente de Units.MULTIPLIER",
+                )
+            }
 
-        val marketCap = when {
-            // A Unit's cap comes from the published company value; re-scaling it by
-            // the price move is exact, while rebuilding it from a share count that
-            // may be expressed per certificate is not.
-            Units.isUnitTicker(ticker) && asset.marketCap != null &&
-                asset.price != null && asset.price > 0.0 ->
-                asset.marketCap * (price / asset.price)
+            val marketCap = when {
+                Units.isUnitTicker(ticker) && asset.marketCap != null &&
+                    asset.price != null && asset.price > 0.0 ->
+                    asset.marketCap * (price / asset.price)
 
-            else -> Units.marketCap(ticker, price, shares) ?: asset.marketCap
-        }
-        val netIncome = prev?.netIncome12m
-        val equity = prev?.equity
+                else -> Units.marketCap(ticker, price, shares) ?: asset.marketCap
+            }
+            val netIncome = prev?.netIncome12m
+            val equity = prev?.equity
 
-        val pe = if (netIncome != null && netIncome > 0.0 && marketCap != null) marketCap / netIncome else prev?.pe
-        val pb = if (marketCap != null && equity != null && equity != 0.0) marketCap / equity else prev?.pb
-        val dy = if (prev?.dividendPerShare != null && price > 0.0) prev.dividendPerShare / price else prev?.dividendYield
+            val pe = if (netIncome != null && netIncome > 0.0 && marketCap != null) marketCap / netIncome else prev?.pe
+            val pb = if (marketCap != null && equity != null && equity != 0.0) marketCap / equity else prev?.pb
+            val dy = if (prev?.dividendPerShare != null && price > 0.0) prev.dividendPerShare / price else prev?.dividendYield
 
-        assetDao.updatePrice(ticker, price, marketCap, System.currentTimeMillis())
+            assetDao.updatePrice(ticker, price, marketCap, System.currentTimeMillis())
 
-        // Placeholder rows (seeded US universe before SEC runs) have no
-        // fundamentals at all — skip scoring so we don't persist a bogus
-        // "score 0 / Stalwart" that would pollute the ranking.
-        val hasFundamentals = prev != null && (
-            prev.pe != null || prev.roe != null || prev.netIncome12m != null ||
-                prev.equity != null || prev.pb != null
-            )
+            val hasFundamentals = prev != null && (
+                prev.pe != null || prev.roe != null || prev.netIncome12m != null ||
+                    prev.equity != null || prev.pb != null
+                )
 
-        if (prev != null && hasFundamentals) {
-            val financials = Financials(
-                ticker = ticker,
-                market = market,
-                sector = asset.sector,
-                subsector = asset.subsector,
-                price = price,
-                pe = pe,
-                pb = pb,
-                roe = prev.roe,
-                earningsCagr5y = prev.earningsCagr5y,
-                earningsConsistent = prev.earningsConsistent,
-                earningsYoy = ttmSummary(prev.quarterlyJson, prev.earningsHistoryJson).yoy,
-                roic = prev.roic,
-                dividendYield = dy,
-                cagr5y = prev.cagr5y,
-                netDebt = prev.netDebt,
-                totalDebt = null,
-                cashAndEquivalents = null,
-                equity = equity,
-                netIncome12m = netIncome,
-                sharesOutstanding = shares,
-                marketCap = marketCap,
-                liquidity = prev.liquidity,
-            )
-            val score = engine.score(financials)
-            fundamentalsDao.upsert(
-                prev.copy(
+            if (prev != null && hasFundamentals) {
+                val yoy = ttmSummary(prev.quarterlyJson, prev.earningsHistoryJson).yoy ?: prev.earningsYoy
+                val financials = Financials(
+                    ticker = ticker,
+                    market = market,
+                    sector = asset.sector,
+                    subsector = asset.subsector,
+                    price = price,
                     pe = pe,
                     pb = pb,
+                    roe = prev.roe,
+                    earningsCagr5y = prev.earningsCagr5y,
+                    earningsConsistent = prev.earningsConsistent,
+                    earningsYoy = yoy,
+                    roic = prev.roic,
                     dividendYield = dy,
-                    alertFlags = LynchFlag.toCodes(score.flags),
-                    pegy = score.pegy,
-                    netCashToMarketCap = score.netCashToMarketCap,
-                    lynchScore = score.totalScore,
-                    lynchCategory = score.category.label,
-                    breakdownJson = encodeBreakdown(score.components),
+                    cagr5y = prev.cagr5y,
+                    netDebt = prev.netDebt,
+                    totalDebt = null,
+                    cashAndEquivalents = null,
+                    equity = equity,
+                    netIncome12m = netIncome,
+                    sharesOutstanding = shares,
+                    marketCap = marketCap,
+                    liquidity = prev.liquidity,
                 )
-            )
+                val score = engine.score(financials)
+                fundamentalsDao.upsert(
+                    prev.copy(
+                        pe = pe,
+                        pb = pb,
+                        dividendYield = dy,
+                        earningsYoy = yoy,
+                        alertFlags = LynchFlag.toCodes(score.flags),
+                        pegy = score.pegy,
+                        netCashToMarketCap = score.netCashToMarketCap,
+                        lynchScore = score.totalScore,
+                        lynchCategory = score.category.label,
+                        breakdownJson = encodeBreakdown(score.components),
+                    )
+                )
+            }
         }
     }
 
@@ -1047,4 +1151,10 @@ class AssetRepository(
 
     private fun encodeBreakdown(components: List<ScoreComponent>): String? =
         runCatching { json.encodeToString(components) }.getOrNull()
+
+    private companion object {
+        /** Stay well below SQLite's 999 bind-parameter limit. */
+        const val SQL_CHUNK = 400
+        const val MIN_VALID_B3_UNIVERSE = 100
+    }
 }

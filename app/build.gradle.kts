@@ -18,6 +18,10 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        val secContact = (project.findProperty("sec.contact") as? String)
+            ?: System.getenv("SEC_CONTACT_EMAIL")
+            ?: "contact@lynchscreener.app"
+        buildConfigField("String", "SEC_USER_AGENT", "\"LynchScreenerApp/1.0 ($secContact)\"")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -25,7 +29,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -58,6 +63,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

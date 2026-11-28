@@ -20,6 +20,7 @@ object StooqCsvParser {
         if (closeIdx < 0) return null
 
         val price = values[closeIdx].toDoubleOrNull() ?: return null
+        if (price <= 0.0 || !price.isFinite()) return null
         return QuotePrice(price = price)
     }
 }

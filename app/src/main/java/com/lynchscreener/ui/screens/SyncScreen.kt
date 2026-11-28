@@ -44,14 +44,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lynchscreener.data.repository.ThemeMode
 import com.lynchscreener.ui.components.PulsingDot
+import com.lynchscreener.ui.components.SegmentedPill
 import com.lynchscreener.ui.sync.SyncViewModel
 import com.lynchscreener.ui.theme.LocalLynchColors
 import com.lynchscreener.worker.DeviceConditions
@@ -74,7 +75,12 @@ fun SyncScreen(viewModel: SyncViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            Text("Sincronização", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary, fontWeight = FontWeight.Bold)
+            Text(
+                "Sincronização e Ajustes",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.textPrimary,
+                fontWeight = FontWeight.Bold,
+            )
         }
 
         LazyColumn(
@@ -126,14 +132,34 @@ fun SyncScreen(viewModel: SyncViewModel) {
                     modifier = Modifier.fillMaxWidth().border(1.dp, colors.borderSubtle, RoundedCornerShape(18.dp)),
                 ) {
                     Column(Modifier.padding(16.dp)) {
+                        Text("Aparência", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(10.dp))
+                        val modes = ThemeMode.entries
+                        SegmentedPill(
+                            options = modes.map { it.label },
+                            selectedIndex = modes.indexOf(state.themeMode).coerceAtLeast(0),
+                            onSelect = { idx -> viewModel.setThemeMode(modes[idx]) },
+                            modifier = Modifier.fillMaxWidth().height(40.dp),
+                        )
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.surfaceCard,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, colors.borderSubtle, RoundedCornerShape(18.dp)),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
                         Text("Configurações de background", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
                         ToggleRow(Icons.Rounded.Wifi, "Somente no Wi-Fi", state.wifiOnly, viewModel::setWifiOnly)
                         Spacer(Modifier.height(6.dp))
-                        ToggleRow(Icons.Rounded.BatteryChargingFull, "Somente carregando / bateria ok", state.chargingOnly, viewModel::setChargingOnly)
+                        ToggleRow(Icons.Rounded.BatteryChargingFull, "Somente carregando", state.chargingOnly, viewModel::setChargingOnly)
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "As filas lentas respeitam esses limites para evitar rate-limit e economizar bateria.",
+                            "As filas periódicas são atualizadas imediatamente ao alterar os limites.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textMuted,
                         )
@@ -156,8 +182,6 @@ private fun GlobalStatusCard(
     val colors = LocalLynchColors.current
     val isSyncing = status.isSyncing
     val isWaiting = status.isWaiting
-    // Only meaningful while something is queued: when idle, an unmet condition is
-    // not the reason for anything.
     val blockers = if (isWaiting && conditions != null) {
         conditions.blockers(wifiOnly, chargingOnly)
     } else {
@@ -214,7 +238,6 @@ private fun GlobalStatusCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
-                // Device readout: makes the wait diagnosable without a cable.
                 if (conditions != null && (isWaiting || isSyncing)) {
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -278,7 +301,7 @@ private fun DownloadCard(download: SyncProgress.State) {
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "Baixando CSV da CVM",
+                        text = "Baixando pacote da CVM",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
                         fontWeight = FontWeight.Bold,
@@ -289,8 +312,6 @@ private fun DownloadCard(download: SyncProgress.State) {
                         color = colors.textSecondary,
                     )
                 }
-                // Byte counters are the only proof the transfer is progressing:
-                // a stalled value means the connection dropped.
                 Text(
                     text = buildString {
                         append(download.megabytesDone)
@@ -326,7 +347,7 @@ private fun DownloadCard(download: SyncProgress.State) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Tamanho total desconhecido · pacotes restantes: ${download.pendingPackages}",
+                    text = "Processando · pacotes restantes: ${download.pendingPackages}",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textMuted,
                 )
@@ -334,8 +355,7 @@ private fun DownloadCard(download: SyncProgress.State) {
 
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "São 5 pacotes anuais (~60–80 MB cada), um por execução. " +
-                    "Mantenha o app no Wi-Fi durante o download.",
+                text = "São 5 pacotes anuais (DFP) e 3 trimestrais (ITR), processados um por vez e removidos do disco em seguida.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textMuted,
             )

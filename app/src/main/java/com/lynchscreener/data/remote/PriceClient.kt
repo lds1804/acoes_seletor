@@ -7,6 +7,7 @@ import com.lynchscreener.data.remote.HttpConfig.BROWSER_USER_AGENT
 import com.lynchscreener.data.remote.HttpConfig.STOOQ_CSV
 import com.lynchscreener.data.remote.HttpConfig.YAHOO_CHART
 import com.lynchscreener.domain.model.Market
+import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 
 /**
@@ -22,6 +23,8 @@ class PriceClient(private val client: OkHttpClient) {
         val symbol = yahooSymbol(ticker, market)
         val body = client.get("$YAHOO_CHART$symbol?interval=1d&range=5d", mapOf("User-Agent" to BROWSER_USER_AGENT))
         YahooChartParser.parse(body)
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Exception) {
         null
     }
@@ -30,6 +33,8 @@ class PriceClient(private val client: OkHttpClient) {
         val symbol = stooqSymbol(ticker, market)
         val body = client.get(STOOQ_CSV.format(symbol), mapOf("User-Agent" to BROWSER_USER_AGENT))
         StooqCsvParser.parse(body)
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Exception) {
         null
     }
@@ -38,7 +43,7 @@ class PriceClient(private val client: OkHttpClient) {
     private fun yahooSymbol(ticker: String, market: Market): String =
         if (market == Market.US) ticker.replace('.', '-') else "$ticker.SA"
 
-    /** Stooq uses a hyphen for share classes: brk-b.us. */
+    /** Stooq uses a hyphen for share classes: brk-b.us / petr4.br. */
     private fun stooqSymbol(ticker: String, market: Market): String =
-        if (market == Market.US) "${ticker.lowercase().replace('.', '-')}.us" else ticker.lowercase()
+        if (market == Market.US) "${ticker.lowercase().replace('.', '-')}.us" else "${ticker.lowercase()}.br"
 }

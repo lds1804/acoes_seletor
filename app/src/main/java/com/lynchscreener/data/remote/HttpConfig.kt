@@ -1,5 +1,8 @@
 package com.lynchscreener.data.remote
 
+import com.lynchscreener.BuildConfig
+import java.time.LocalDate
+
 /**
  * Central place for endpoints, headers and rate-limit tuning.
  *
@@ -9,7 +12,7 @@ package com.lynchscreener.data.remote
 object HttpConfig {
 
     // SEC requires a real, identifying contact in the User-Agent (403 otherwise).
-    const val SEC_USER_AGENT = "LynchScreenerApp/1.0 (lds1804@gmail.com)"
+    val SEC_USER_AGENT: String = BuildConfig.SEC_USER_AGENT
     const val BROWSER_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -35,34 +38,34 @@ object HttpConfig {
     /** Balance sheet (BPP consolidado): used for parent-company equity. */
     const val CVM_DFP_BPP_CSV = "dfp_cia_aberta_BPP_con_%d.csv"
 
-    // Fiscal years of DFP packages to ingest. Each package contains the current
-    // and previous fiscal year, so N packages cover N+1 fiscal years. Five
-    // packages (2021..2025) cover FY2020..FY2025 → a true 5-year CAGR.
-    // One-time download on Wi-Fi (~200 MB total); results are cached in Room.
-    val CVM_DFP_YEARS = listOf(2025, 2024, 2023, 2022, 2021)
+    // Fiscal years of DFP packages to ingest, computed dynamically so the app
+    // stays current across calendar rollovers. Five closed fiscal years
+    // (currentYear-1 .. currentYear-5) cover 6 annual points → 5-year CAGR.
+    val CVM_DFP_YEARS: List<Int>
+        get() {
+            val y = LocalDate.now().year
+            return (1..5).map { y - it }
+        }
 
     /**
-     * ITR (quarterly) packages.
-     *
-     * Needed for a real trailing-twelve-month figure: the DFP only carries closed
-     * fiscal years, so a YoY built from DFPs alone compares last year with the year
-     * before — which is exactly the wrong number to call "YoY TTM".
-     *
-     * Three packages yield 2024Q1..2026Q3, enough for the current TTM (last four
-     * quarters) and the previous one (the four before it).
+     * ITR (quarterly) packages, newest first (current year + two prior years),
+     * enough for 8+ contiguous quarters (current TTM vs previous TTM).
      */
     const val CVM_ITR_ZIP = "https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/ITR/DADOS/itr_cia_aberta_%d.zip"
     const val CVM_ITR_DRE_CSV = "itr_cia_aberta_DRE_con_%d.csv"
 
-    /** ITR years to ingest, newest first (the current year carries the YTD data). */
-    val CVM_ITR_YEARS = listOf(2026, 2025, 2024)
+    val CVM_ITR_YEARS: List<Int>
+        get() {
+            val y = LocalDate.now().year
+            return (0..2).map { y - it }
+        }
 
     // NOTE: there is deliberately NO "net income account code" constant here.
     // The DRE account number changes with the filing regime (3.11 for
     // industrials, 3.09 for banks such as Itaú, 3.13 for insurers such as
     // BB Seguridade), so `CvmClient` matches the line by its DESCRIPTION.
 
-    const val CVM_USER_AGENT = "LynchScreenerApp/1.0 (lds1804@gmail.com)"
+    val CVM_USER_AGENT: String = BuildConfig.SEC_USER_AGENT
 
     // Rate limiting (conservative).
     const val SEC_MIN_INTERVAL_MS = 350L                       // ~3 req/s

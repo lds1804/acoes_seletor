@@ -45,8 +45,8 @@ object Ranking {
     fun sectorStats(companies: List<RankedCompany>): Map<String, SectorStats> =
         companies.groupBy { it.sector ?: OUTROS }
             .mapValues { (sector, list) ->
-                val pe = list.mapNotNull { it.pe }
-                val pb = list.mapNotNull { it.pb }
+                val pe = list.mapNotNull { it.pe }.filter { it > 0.0 }
+                val pb = list.mapNotNull { it.pb }.filter { it > 0.0 }
                 val roe = list.mapNotNull { it.roe }
                 SectorStats(
                     sector = sector,

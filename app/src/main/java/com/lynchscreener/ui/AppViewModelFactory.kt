@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import com.lynchscreener.LynchScreenerApp
 import com.lynchscreener.di.AppContainer
 import com.lynchscreener.ui.detail.DetailViewModel
+import com.lynchscreener.ui.portfolio.PortfolioViewModel
 import com.lynchscreener.ui.ranking.RankingViewModel
 import com.lynchscreener.ui.sync.SyncViewModel
 
@@ -21,10 +22,18 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
                 RankingViewModel(container.repository, container.syncMonitor) as T
 
             modelClass.isAssignableFrom(DetailViewModel::class.java) ->
-                DetailViewModel(container.repository, extras.createSavedStateHandle(), app) as T
+                DetailViewModel(
+                    container.repository,
+                    container.portfolioRepository,
+                    extras.createSavedStateHandle(),
+                    app,
+                ) as T
 
             modelClass.isAssignableFrom(SyncViewModel::class.java) ->
                 SyncViewModel(container.repository, container.syncSettings, container.syncMonitor, app) as T
+
+            modelClass.isAssignableFrom(PortfolioViewModel::class.java) ->
+                PortfolioViewModel(container.repository, container.portfolioRepository) as T
 
             else -> throw IllegalArgumentException("ViewModel desconhecida: ${modelClass.name}")
         }

@@ -31,7 +31,7 @@ class LynchScoringEngine {
          * Bump whenever the scoring rules change, so already persisted scores are
          * recomputed on the next launch ([com.lynchscreener.data.repository.AssetRepository.rescoreAll]).
          */
-        const val SCORING_ENGINE_VERSION = 5
+        const val SCORING_ENGINE_VERSION = 6
 
         // Non-financial sectors. Weights follow Lynch's GARP priorities: earnings
         // growth and the price paid for it first, then return on capital. P/VP and
@@ -926,5 +926,13 @@ class LynchScoringEngine {
     // ---------------------------------------------------------------------
 
     private fun Double.round2(): Double = round(this * 100.0) / 100.0
-    private fun Double.pct(): String = "${round2() * 100}%"
+    private fun Double.pct(): String {
+        val pctTenths = round(this * 1000.0) / 10.0
+        val whole = pctTenths.toInt()
+        return if (pctTenths == whole.toDouble()) {
+            "$whole%"
+        } else {
+            String.format(java.util.Locale("pt", "BR"), "%.1f%%", pctTenths)
+        }
+    }
 }

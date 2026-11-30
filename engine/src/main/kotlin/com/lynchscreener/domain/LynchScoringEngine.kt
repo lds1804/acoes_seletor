@@ -228,7 +228,8 @@ class LynchScoringEngine {
     fun scoreUniverse(
         inputs: List<CompanyScoringInput>,
         asOfDate: String? = null,
-    ): List<ScreenerEvaluation> = CrossSectionalScorer.evaluateUniverse(inputs, asOfDate)
+        growthWindowYears: Int = 7,
+    ): List<ScreenerEvaluation> = CrossSectionalScorer.evaluateUniverse(inputs, asOfDate, growthWindowYears)
 
     // ---------------------------------------------------------------------
     // Legacy single-company API (kept until Phase 2 repository cutover)

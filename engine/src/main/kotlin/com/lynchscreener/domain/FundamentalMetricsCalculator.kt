@@ -88,6 +88,7 @@ object FundamentalMetricsCalculator {
     fun compute(
         input: CompanyScoringInput,
         asOfDate: String? = null,
+        growthWindowYears: Int = 7,
     ): ComputedMetrics {
         val splits = input.snapshot.splits
         val series = TtmReconstructor.reconstruct(input.periods, splits, asOfDate)
@@ -349,7 +350,7 @@ object FundamentalMetricsCalculator {
                 null
             }
 
-        val robustGrowth = computeRobustGrowth(annuals, splits)
+        val robustGrowth = computeRobustGrowth(annuals, splits, growthWindowYears)
         val pegy = computePegy(pe, robustGrowth, dyTtm)
 
         val revenueYoY = if (ttm?.revenue != null && prior?.revenue != null && prior.revenue > 0.0) {
@@ -526,15 +527,17 @@ object FundamentalMetricsCalculator {
     fun computeRobustGrowth(
         annuals: List<RawPeriod>,
         splits: List<SplitEvent>,
+        growthWindowYears: Int = 7,
     ): Double? {
         val total = annuals.size
         if (total < 3) return null
-        val startIdx = (total - 7).coerceAtLeast(0)
+        val win = growthWindowYears.coerceIn(3, 10)
+        val startIdx = (total - win).coerceAtLeast(0)
         val firstDay = TtmReconstructor.isoToEpochDay(annuals[startIdx].periodEnd) ?: return null
 
-        val xs = DoubleArray(7)
-        val ys = DoubleArray(7)
-        val allEps = DoubleArray(7)
+        val xs = DoubleArray(win)
+        val ys = DoubleArray(win)
+        val allEps = DoubleArray(win)
         var posCnt = 0
         var allCnt = 0
 
@@ -578,7 +581,7 @@ object FundamentalMetricsCalculator {
             }
         }
 
-        val yoyBuf = DoubleArray(6)
+        val yoyBuf = DoubleArray((win - 1).coerceAtLeast(1))
         var yoyCnt = 0
         for (k in 1 until allCnt) {
             val prev = allEps[k - 1]

@@ -95,6 +95,8 @@ ksp {
 }
 
 dependencies {
+    implementation(project(":engine"))
+
     // Core + coroutines
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)

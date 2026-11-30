@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LynchScreener"
-include(":app")
+include(":app", ":engine", ":engine-cli")

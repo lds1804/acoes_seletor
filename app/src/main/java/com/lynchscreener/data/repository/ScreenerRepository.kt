@@ -2,6 +2,8 @@ package com.lynchscreener.data.repository
 
 import androidx.room.withTransaction
 import com.lynchscreener.data.local.AppDatabase
+import com.lynchscreener.data.local.toMarketSnapshot
+import com.lynchscreener.data.local.toRawPeriod
 import com.lynchscreener.data.local.dao.CompanyDao
 import com.lynchscreener.data.local.dao.FinancialPeriodDao
 import com.lynchscreener.data.local.dao.MarketSnapshotDao
@@ -190,8 +192,8 @@ class ScreenerRepository(
                     industry = c.industry,
                     assetClass = AssetClass.fromName(c.assetClass),
                     currency = c.currency,
-                    periods = rawEntities.map { RawPeriod.fromEntity(it) },
-                    snapshot = MarketSnapshot.fromEntity(snapEntity, splits),
+                    periods = rawEntities.map { it.toRawPeriod() },
+                    snapshot = snapEntity.toMarketSnapshot(splits),
                 ),
             )
         }

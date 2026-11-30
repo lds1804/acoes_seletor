@@ -59,6 +59,7 @@ object CrossSectionalScorer {
     fun evaluateUniverse(
         inputs: List<CompanyScoringInput>,
         asOfDate: String? = null,
+        growthWindowYears: Int = 7,
     ): List<ScreenerEvaluation> {
         val total = inputs.size
         if (total == 0) return emptyList()
@@ -69,7 +70,7 @@ object CrossSectionalScorer {
 
         for (i in 0 until total) {
             val inp = inputs[i]
-            val m = FundamentalMetricsCalculator.compute(inp, asOfDate)
+            val m = FundamentalMetricsCalculator.compute(inp, asOfDate, growthWindowYears)
             val g = DataQualityGate.evaluate(inp, m)
             val row = EvaluatedRow(i, inp, m, g)
             if (g.isQuarantined) {

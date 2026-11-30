@@ -44,6 +44,17 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest
           if-no-files-found: ignore
 
+      - name: Compilar Engine CLI (JVM 8 fatJar)
+        run: gradle :engine-cli:fatJar --no-daemon
+
+      - name: Publicar Engine CLI como artefato
+        uses: actions/upload-artifact@v5
+        with:
+          name: engine-cli
+          path: engine-cli/build/libs/engine-cli-all.jar
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Compilar APK otimizado (R8 + Compose Release)
         run: gradle assembleRelease --no-daemon
 

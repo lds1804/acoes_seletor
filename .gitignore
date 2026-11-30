@@ -10,3 +10,12 @@
 *.apk
 *.aab
 app/build/
+engine/build/
+engine-cli/build/
+backtest/.venv/
+backtest/raw_cache/
+backtest/lynch_pit.duckdb*
+backtest/bin/
+backtest/__pycache__/
+backtest/tests/__pycache__/
+.pytest_cache/

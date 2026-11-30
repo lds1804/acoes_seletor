@@ -226,11 +226,13 @@ private fun buildLegacyFinancials(
     val pe = if (marketCap != null && ni != null && ni != 0.0) (marketCap / ni).finiteOrNull() else null
     val pb = if (marketCap != null && eq != null && eq > 0.0) (marketCap / eq).finiteOrNull() else null
     val roe = if (ni != null && eq != null && eq != 0.0) (ni / eq).finiteOrNull() else null
+    val divPaid = ttm?.dividendsPaid
     val dy = input.snapshot.dividendYieldTtm?.takeIf { it >= 0.0 && it.isFinite() }
-        ?: if (marketCap != null && ttm?.dividendsPaid != null) (abs(ttm.dividendsPaid) / marketCap).finiteOrNull() else null
+        ?: if (marketCap != null && divPaid != null) (abs(divPaid) / marketCap).finiteOrNull() else null
 
-    val earningsYoy = if (ni != null && prior?.netIncome != null && prior.netIncome > 0.0) {
-        ((ni / prior.netIncome) - 1.0).finiteOrNull()
+    val priorNi = prior?.netIncome
+    val earningsYoy = if (ni != null && priorNi != null && priorNi > 0.0) {
+        ((ni / priorNi) - 1.0).finiteOrNull()
     } else {
         null
     }

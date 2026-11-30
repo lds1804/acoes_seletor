@@ -279,6 +279,13 @@ object CrossSectionalScorer {
         reRankPillarWithinClass(growArr, classIds, classCounts, classPos)
         reRankPillarWithinClass(qualArr, classIds, classCounts, classPos)
 
+        // Preserve explicit 95th-percentile floor for capital-negative compounders with positive NOPAT
+        for (i in 0 until n) {
+            if (eligible[i].metrics.isCapitalNegativeCompounder) {
+                profArr[i] = CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE
+            }
+        }
+
         for (i in 0 until n) {
             val r = eligible[i]
             val m = r.metrics

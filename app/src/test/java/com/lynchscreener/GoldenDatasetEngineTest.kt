@@ -267,7 +267,7 @@ class GoldenDatasetEngineTest {
         periodEnd = "$year-$monthDay",
         periodType = PeriodType.ANNUAL,
         periodStart = "${year + startYearOffset}-$startMonthDay",
-        filingDate = "${year + 1}-$filingMonthDay",
+        filingDate = if (monthDay < "11-01") "$year-$filingMonthDay" else "${year + 1}-$filingMonthDay",
         revenue = revenue,
         ebit = ebit,
         netIncome = netIncome,

@@ -8,6 +8,8 @@ import com.lynchscreener.data.remote.HttpConfig
 import com.lynchscreener.data.remote.dto.CvmCompanyRaw
 import com.lynchscreener.data.remote.dto.EarningsBasis
 import com.lynchscreener.data.repository.AssetRepository
+import com.lynchscreener.data.repository.ScreenerRepository
+import com.lynchscreener.domain.model.Market
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -31,6 +33,7 @@ class CvmEarningsWorker(
     params: WorkerParameters,
     private val client: CvmClient,
     private val repository: AssetRepository,
+    private val screenerRepository: ScreenerRepository? = null,
 ) : CoroutineWorker(appContext, params) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -59,13 +62,39 @@ class CvmEarningsWorker(
             val isItr = packageId.startsWith("I")
             val year = packageId.drop(1).toIntOrNull() ?: return Result.success()
             SyncEventLog.log(
-                "CVM: pacote ${if (isItr) "ITR" else "DFP"} $year " +
+                "CVM streaming: pacote ${if (isItr) "ITR" else "DFP"} $year " +
                     "(${pending.size} restante(s), ${tickers.size} ativos)",
             )
             SyncProgress.begin(
                 label = "CVM · ${if (isItr) "ITR" else "DFP"} $year",
                 pendingPackages = pending.size,
             )
+
+            // Phase 2 zero-OOM streaming ingest into raw `financial_periods` (includes Units!)
+            if (screenerRepository != null) {
+                runCatching {
+                    val fca = client.streamFcaMapping(cacheDao = screenerRepository.httpCacheDao)
+                    val targets = screenerRepository.updateCvmIds(fca)
+                    val streamedPeriods = client.streamStatementZip(
+                        year = year,
+                        isItr = isItr,
+                        targetsByCnpj = targets,
+                        cacheDao = screenerRepository.httpCacheDao,
+                    )
+                    if (streamedPeriods != null && streamedPeriods.isNotEmpty()) {
+                        val syncedTickers = streamedPeriods.mapTo(HashSet()) { it.ticker }
+                        screenerRepository.saveFinancialPeriods(streamedPeriods, syncedTickers)
+                        SyncEventLog.log(
+                            "CVM streaming ${if (isItr) "ITR" else "DFP"} $year: " +
+                                "${streamedPeriods.size} períodos brutos gravados (${syncedTickers.size} ativos)",
+                        )
+                        screenerRepository.recomputeMarket(Market.BR)
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    SyncEventLog.log("CVM streaming aviso: ${err.message}")
+                }
+            }
 
             val tickerToCnpj = readCachedCnpj()
                 ?: client.fetchTickerToCnpj(onBytes = SyncProgress::onBytes)

@@ -15,6 +15,7 @@ import com.lynchscreener.data.remote.dto.CvmEarnings
 import com.lynchscreener.data.remote.dto.EarningsBasis
 import com.lynchscreener.data.remote.dto.SecFundamentals
 import com.lynchscreener.data.remote.dto.Sp500Entry
+import com.lynchscreener.data.remote.parser.CvmStreamParser
 import com.lynchscreener.domain.LynchScoringEngine
 import com.lynchscreener.domain.TtmEarnings
 import com.lynchscreener.domain.Units
@@ -655,7 +656,11 @@ class AssetRepository(
     // -----------------------------------------------------------------
 
     suspend fun replaceB3Table(rows: List<B3TableRow>): Int {
-        val valid = rows.filter { it.liquidity != null && it.liquidity >= HttpConfig.MIN_B3_LIQUIDITY }
+        val valid = rows.filter {
+            it.liquidity != null &&
+                it.liquidity >= HttpConfig.MIN_B3_LIQUIDITY &&
+                CvmStreamParser.isDomesticB3EquityTicker(it.ticker)
+        }
         if (valid.isEmpty()) return 0
 
         return tx {

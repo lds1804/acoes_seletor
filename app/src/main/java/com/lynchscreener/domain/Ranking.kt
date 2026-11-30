@@ -7,27 +7,22 @@ import com.lynchscreener.domain.model.SectorStats
 /**
  * Pure ranking logic — no Android dependencies, unit-testable.
  *
- * Assigns an overall position (best first) and a within-sector position to
- * each company, and computes sector aggregates (mean/median of P/L, P/VP and
- * ROE) so the UI can show whether a stock is cheaper or more profitable than
- * its direct competitors.
+ * Quarantined companies are always placed at the bottom of the list and excluded
+ * from sector median aggregates so corrupted filings never distort peer stats.
  */
 object Ranking {
 
-    /** Companies ordered by [RankedCompany.lynchScore] descending. */
     fun rank(companies: List<RankedCompany>): List<RankingItem> {
-        val ordered = companies.sortedWith(
-            compareByDescending<RankedCompany> { it.lynchScore }
-                .thenBy { it.ticker }
-        )
+        val comparator = compareBy<RankedCompany> { it.isQuarantined }
+            .thenByDescending { it.lynchScore }
+            .thenBy { it.ticker }
+
+        val ordered = companies.sortedWith(comparator)
 
         val sectorRankByTicker = ordered
             .groupBy { it.sector ?: OUTROS }
             .flatMap { (_, sectorList) ->
-                val sorted = sectorList.sortedWith(
-                    compareByDescending<RankedCompany> { it.lynchScore }
-                        .thenBy { it.ticker }
-                )
+                val sorted = sectorList.sortedWith(comparator)
                 sorted.mapIndexed { index, company -> company.ticker to (index + 1) }
             }
             .toMap()
@@ -41,13 +36,14 @@ object Ranking {
         }
     }
 
-    /** Sector → aggregate stats, keyed by the normalized sector name. */
+    /** Sector -> aggregate stats, excluding quarantined issuers from peer medians. */
     fun sectorStats(companies: List<RankedCompany>): Map<String, SectorStats> =
         companies.groupBy { it.sector ?: OUTROS }
             .mapValues { (sector, list) ->
-                val pe = list.mapNotNull { it.pe }.filter { it > 0.0 }
-                val pb = list.mapNotNull { it.pb }.filter { it > 0.0 }
-                val roe = list.mapNotNull { it.roe }
+                val valid = list.filterNot { it.isQuarantined }
+                val pe = valid.mapNotNull { it.pe }.filter { it > 0.0 }
+                val pb = valid.mapNotNull { it.pb }.filter { it > 0.0 }
+                val roe = valid.mapNotNull { it.roe }
                 SectorStats(
                     sector = sector,
                     count = list.size,

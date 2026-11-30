@@ -1,8 +1,9 @@
 package com.lynchscreener.domain.model
 
 /**
- * Flat projection of `assets` JOIN `fundamentals`, returned by the Room query
- * that feeds the ranking screen. No Android dependencies — pure data.
+ * Flat projection returned by Room for the ranking, detail, and portfolio screens.
+ * Blends raw-engine `screener_results` (when ingested) with legacy `fundamentals`
+ * so upgrades never show a blank screen while the first streaming sync runs.
  */
 data class RankedCompany(
     val ticker: String,
@@ -29,13 +30,13 @@ data class RankedCompany(
     val lynchScore: Int,
     val lynchCategory: String,
     val breakdownJson: String?,
-    /** CAGR of net income over the last ~5 fiscal years (CVM DFP, B3 only). */
+    /** CAGR of net income (or robust log-EPS growth when v7 engine is active). */
     val earningsCagr5y: Double?,
     /** True when every year in the window was profitable. */
     val earningsConsistent: Boolean?,
-    /** JSON object `{"2020":1234.5,…}` with net income per fiscal year. */
+    /** JSON object `{"2020":1234.5,...}` with net income per fiscal year. */
     val earningsHistoryJson: String?,
-    /** `CONTROLLERS` or `CONSOLIDATED` — which shareholder group the series uses. */
+    /** `CONTROLLERS` or `CONSOLIDATED`. */
     val earningsBasis: String?,
     /** Variation of net income vs the previous 12 months (fraction). */
     val earningsYoy: Double?,
@@ -45,11 +46,30 @@ data class RankedCompany(
     val ttmPrevious: Double? = null,
     /** `2026Q3` when quarterly, `FY2025` when the annual series was used. */
     val ttmQuarter: String? = null,
-    /** Comma-separated [LynchFlag] codes, or null when the company is clean. */
+    /** Comma-separated [LynchFlag] codes, or null when clean. */
     val alertFlags: String?,
     val priceUpdatedAt: Long?,
     val fundamentalsUpdatedAt: Long?,
+    // --- Phase 1–4 Quant-Fundamental fields ---
+    val qualityStatus: String? = null,
+    val qualityFlags: String? = null,
+    val evToEbit: Double? = null,
+    val fcfYield: Double? = null,
+    val cashConversion: Double? = null,
+    val robustGrowth: Double? = null,
+    val valuationPercentile: Double? = null,
+    val profitabilityPercentile: Double? = null,
+    val growthPercentile: Double? = null,
+    val qualityPercentile: Double? = null,
 ) {
-    /** Decoded alert flags for the UI. */
+    /** Decoded legacy alert flags for the UI. */
     val flags: List<LynchFlag> get() = LynchFlag.fromCodes(alertFlags)
+
+    /** Decoded DataQualityGate status (`VALID`, `WARNING`, `QUARANTINED`). */
+    val parsedQualityStatus: QualityStatus get() = QualityStatus.fromName(qualityStatus)
+
+    /** Decoded DataQualityGate flags. */
+    val parsedQualityFlags: List<QualityFlag> get() = QualityFlag.fromCodes(qualityFlags)
+
+    val isQuarantined: Boolean get() = parsedQualityStatus == QualityStatus.QUARANTINED
 }

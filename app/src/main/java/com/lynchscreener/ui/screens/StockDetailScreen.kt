@@ -540,12 +540,24 @@ private fun FundamentalsGrid(company: RankedCompany, market: Market) {
         val items = listOf(
             Triple("Valor de mercado", Formatters.compact(company.marketCap, market), null),
             Triple("Patrimônio líquido", Formatters.compact(company.equity, market), null),
+            Triple("ROIC", Formatters.percent(company.roic), if ((company.roic ?: 0.0) >= 0.15) colors.positive else null),
+            Triple(
+                "FCF / Lucro",
+                Formatters.percent(company.cashConversion),
+                when {
+                    company.cashConversion == null -> null
+                    company.cashConversion >= 0.80 -> colors.positive
+                    company.cashConversion < 0.60 -> colors.negative
+                    else -> null
+                },
+            ),
+            Triple("EV / EBIT", Formatters.ratio(company.evToEbit), null),
+            Triple("AdjFCF Yield", Formatters.percent(company.fcfYield), if ((company.fcfYield ?: 0.0) >= 0.06) colors.positive else null),
             Triple(debtLabel, debtValue, debtColor),
             Triple("Lucro líquido 12m", Formatters.compact(company.netIncome12m, market), null),
-            Triple("CAGR receita 5a", Formatters.percent(company.cagr5y), null),
             Triple(
-                "CAGR do lucro",
-                Formatters.percent(company.earningsCagr5y),
+                "Cresc. robusto (EPS)",
+                Formatters.percent(company.robustGrowth ?: company.earningsCagr5y),
                 if (company.earningsConsistent == false) colors.negative else null,
             ),
             Triple(
@@ -553,6 +565,11 @@ private fun FundamentalsGrid(company: RankedCompany, market: Market) {
                 Formatters.ratio(company.pegy),
                 if (company.pegy != null && company.pegy < 1.0) colors.positive else null,
             ),
+            Triple("Qualidade de dados", company.parsedQualityStatus.label, when (company.parsedQualityStatus) {
+                com.lynchscreener.domain.model.QualityStatus.VALID -> colors.positive
+                com.lynchscreener.domain.model.QualityStatus.WARNING -> colors.scoreNeutral
+                com.lynchscreener.domain.model.QualityStatus.QUARANTINED -> colors.negative
+            }),
             Triple("Liquidez diária", Formatters.compact(company.liquidity, market), null),
         )
         items.chunked(2).forEach { rowItems ->

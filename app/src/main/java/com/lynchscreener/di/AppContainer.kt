@@ -10,6 +10,7 @@ import com.lynchscreener.data.remote.PriceClient
 import com.lynchscreener.data.remote.SecClient
 import com.lynchscreener.data.repository.AssetRepository
 import com.lynchscreener.data.repository.PortfolioRepository
+import com.lynchscreener.data.repository.ScreenerRepository
 import com.lynchscreener.data.repository.SyncSettings
 import com.lynchscreener.domain.LynchScoringEngine
 import com.lynchscreener.worker.SyncMonitor
@@ -54,6 +55,18 @@ class AppContainer(context: Context) {
 
     val repository: AssetRepository by lazy {
         AssetRepository(database.assetDao(), database.fundamentalsDao(), scoringEngine, database)
+    }
+
+    val screenerRepository: ScreenerRepository by lazy {
+        ScreenerRepository(
+            companyDao = database.companyDao(),
+            periodDao = database.financialPeriodDao(),
+            snapshotDao = database.marketSnapshotDao(),
+            resultDao = database.screenerResultDao(),
+            httpCacheDao = database.syncHttpCacheDao(),
+            engine = scoringEngine,
+            database = database,
+        )
     }
 
     val portfolioRepository: PortfolioRepository by lazy {

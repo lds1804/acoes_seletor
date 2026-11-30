@@ -1,0 +1,648 @@
+package com.lynchscreener.data.remote.parser
+
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import com.lynchscreener.data.local.entity.FinancialPeriodEntity
+import com.lynchscreener.domain.TtmReconstructor
+import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.Reader
+import java.nio.charset.StandardCharsets
+
+/**
+ * Zero-OOM streaming parser for SEC EDGAR `companyfacts/CIK{cik10}.json`.
+ *
+ * Uses Gson's pull-based [JsonReader] over an [InputStream] / [Reader]:
+ *  - NEVER loads the 10–15 MB JSON payload into a `String` or DOM tree.
+ *  - Only inspects `facts -> us-gaap` and `facts -> dei` for the closed set of
+ *    [WANTED_TAGS]; skips every other tag immediately via `reader.skipValue()`.
+ *  - Prevents debt double-counting (`LongTermDebt` vs `LongTermDebtNoncurrent` +
+ *    `LongTermDebtCurrent` vs `DebtCurrent`).
+ *  - Deduplicates by `(periodEnd, periodType)` keeping the newest `filingDate`
+ *    (restatements always win).
+ *  - Validates exact day durations (`330..385d` for 10-K/20-F, `68..112d` for 10-Q)
+ *    and de-cumulates YTD 10-Q cash-flow tags (`6M - Q1`, `9M - 6M`) by fiscal-year start.
+ *  - ZERO silent `0.0` defaults: missing tags remain `null`.
+ */
+object SecEdgarStreamParser {
+
+    private const val MIN_ANNUAL_DAYS = 330L
+    private const val MAX_ANNUAL_DAYS = 385L
+    private const val MIN_QUARTER_DAYS = 68L
+    private const val MAX_QUARTER_DAYS = 112L
+    private const val MAX_ANNUAL_PERIODS = 10
+    private const val MAX_QUARTER_PERIODS = 16
+
+    // Ordered fallback chains per accounting concept
+    private val REVENUE_TAGS = listOf(
+        "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "Revenues",
+        "SalesRevenueNet",
+        "InterestAndDividendIncomeOperating",
+        "InterestIncomeExpenseNet",
+    )
+    private val EBIT_TAGS = listOf("OperatingIncomeLoss")
+    private val NET_INCOME_TAGS = listOf(
+        "NetIncomeLoss",
+        "NetIncomeLossAvailableToCommonStockholdersBasic",
+        "ProfitLoss",
+    )
+    private val OCF_TAGS = listOf("NetCashProvidedByUsedInOperatingActivities")
+    private val CAPEX_TAGS = listOf(
+        "PaymentsToAcquirePropertyPlantAndEquipment",
+        "PaymentsToAcquireProductiveAssets",
+    )
+    private val SBC_TAGS = listOf(
+        "ShareBasedCompensation",
+        "AllocatedShareBasedCompensationExpense",
+    )
+    private val EQUITY_TAGS = listOf(
+        "StockholdersEquity",
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    )
+    private val MINORITY_TAGS = listOf("MinorityInterest")
+    private val CASH_TAGS = listOf(
+        "CashCashEquivalentsAndShortTermInvestments",
+        "CashAndCashEquivalentsAtCarryingValue",
+    )
+    private val DEBT_NONCURRENT_TAGS = listOf(
+        "LongTermDebtNoncurrent",
+        "LongTermDebtAndCapitalLeaseObligations",
+    )
+    private val DEBT_TOTAL_LT_TAGS = listOf("LongTermDebt")
+    private val DEBT_CURRENT_TOTAL_TAGS = listOf("DebtCurrent")
+    private val DEBT_LT_CURRENT_TAGS = listOf("LongTermDebtCurrent")
+    private val DEBT_SHORT_TERM_TAGS = listOf("ShortTermBorrowings", "CommercialPaper")
+
+    private val DILUTED_SHARES_TAGS = listOf("WeightedAverageNumberOfDilutedSharesOutstanding")
+    private val PERIOD_END_SHARES_TAGS = listOf(
+        "EntityCommonStockSharesOutstanding",
+        "CommonStockSharesOutstanding",
+    )
+    private val DIVIDENDS_PAID_TAGS = listOf(
+        "PaymentsOfDividendsCommonStock",
+        "PaymentsOfDividends",
+    )
+    private val TAX_TAGS = listOf("IncomeTaxExpenseBenefit")
+    private val PRETAX_TAGS = listOf(
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
+    )
+
+    private val WANTED_TAGS: Set<String> = buildSet {
+        addAll(REVENUE_TAGS)
+        addAll(EBIT_TAGS)
+        addAll(NET_INCOME_TAGS)
+        addAll(OCF_TAGS)
+        addAll(CAPEX_TAGS)
+        addAll(SBC_TAGS)
+        addAll(EQUITY_TAGS)
+        addAll(MINORITY_TAGS)
+        addAll(CASH_TAGS)
+        addAll(DEBT_NONCURRENT_TAGS)
+        addAll(DEBT_TOTAL_LT_TAGS)
+        addAll(DEBT_CURRENT_TOTAL_TAGS)
+        addAll(DEBT_LT_CURRENT_TAGS)
+        addAll(DEBT_SHORT_TERM_TAGS)
+        addAll(DILUTED_SHARES_TAGS)
+        addAll(PERIOD_END_SHARES_TAGS)
+        addAll(DIVIDENDS_PAID_TAGS)
+        addAll(TAX_TAGS)
+        addAll(PRETAX_TAGS)
+    }
+
+    private val SHARE_TAGS: Set<String> = (DILUTED_SHARES_TAGS + PERIOD_END_SHARES_TAGS).toSet()
+    private val ANNUAL_FORMS = setOf("10-K", "10-K/A", "20-F", "20-F/A")
+    private val QUARTER_FORMS = setOf("10-Q", "10-Q/A")
+
+    data class ParsedSecCompany(
+        val entityName: String?,
+        val periods: List<FinancialPeriodEntity>,
+    )
+
+    private data class FactPoint(
+        val start: String?,
+        val end: String,
+        val filed: String,
+        val form: String,
+        val accn: String?,
+        val value: Double,
+    )
+
+    fun parseStream(
+        ticker: String,
+        inputStream: InputStream,
+        minEndYear: Int = 2015,
+    ): ParsedSecCompany = parseReader(
+        ticker = ticker,
+        reader = BufferedReader(InputStreamReader(inputStream, StandardCharsets.UTF_8), 16 * 1024),
+        minEndYear = minEndYear,
+    )
+
+    fun parseReader(
+        ticker: String,
+        reader: Reader,
+        minEndYear: Int = 2015,
+    ): ParsedSecCompany {
+        var entityName: String? = null
+        // tag -> filtered compact list of FactPoints (only WANTED_TAGS retained in RAM!)
+        val tagFacts = HashMap<String, MutableList<FactPoint>>(WANTED_TAGS.size)
+
+        JsonReader(reader).use { jr ->
+            jr.isLenient = true
+            if (jr.peek() != JsonToken.BEGIN_OBJECT) return ParsedSecCompany(null, emptyList())
+            jr.beginObject()
+            while (jr.hasNext()) {
+                when (jr.nextName()) {
+                    "entityName" -> entityName = nextStringOrNull(jr)
+                    "facts" -> readFactsObject(jr, tagFacts, minEndYear)
+                    else -> jr.skipValue()
+                }
+            }
+            jr.endObject()
+        }
+
+        val periods = assemblePeriods(ticker, tagFacts)
+        return ParsedSecCompany(entityName = entityName, periods = periods)
+    }
+
+    private fun readFactsObject(
+        jr: JsonReader,
+        tagFacts: HashMap<String, MutableList<FactPoint>>,
+        minEndYear: Int,
+    ) {
+        if (jr.peek() != JsonToken.BEGIN_OBJECT) {
+            jr.skipValue()
+            return
+        }
+        jr.beginObject()
+        while (jr.hasNext()) {
+            val ns = jr.nextName()
+            if (ns == "us-gaap" || ns == "dei") {
+                readNamespaceObject(jr, tagFacts, minEndYear)
+            } else {
+                jr.skipValue()
+            }
+        }
+        jr.endObject()
+    }
+
+    private fun readNamespaceObject(
+        jr: JsonReader,
+        tagFacts: HashMap<String, MutableList<FactPoint>>,
+        minEndYear: Int,
+    ) {
+        if (jr.peek() != JsonToken.BEGIN_OBJECT) {
+            jr.skipValue()
+            return
+        }
+        jr.beginObject()
+        while (jr.hasNext()) {
+            val tag = jr.nextName()
+            if (tag !in WANTED_TAGS) {
+                jr.skipValue()
+                continue
+            }
+            val expectedUnit = if (tag in SHARE_TAGS) "shares" else "USD"
+            readTagObject(jr, tag, expectedUnit, tagFacts, minEndYear)
+        }
+        jr.endObject()
+    }
+
+    private fun readTagObject(
+        jr: JsonReader,
+        tag: String,
+        expectedUnit: String,
+        tagFacts: HashMap<String, MutableList<FactPoint>>,
+        minEndYear: Int,
+    ) {
+        if (jr.peek() != JsonToken.BEGIN_OBJECT) {
+            jr.skipValue()
+            return
+        }
+        jr.beginObject()
+        while (jr.hasNext()) {
+            if (jr.nextName() == "units") {
+                readUnitsObject(jr, tag, expectedUnit, tagFacts, minEndYear)
+            } else {
+                jr.skipValue()
+            }
+        }
+        jr.endObject()
+    }
+
+    private fun readUnitsObject(
+        jr: JsonReader,
+        tag: String,
+        expectedUnit: String,
+        tagFacts: HashMap<String, MutableList<FactPoint>>,
+        minEndYear: Int,
+    ) {
+        if (jr.peek() != JsonToken.BEGIN_OBJECT) {
+            jr.skipValue()
+            return
+        }
+        jr.beginObject()
+        while (jr.hasNext()) {
+            val unitKey = jr.nextName()
+            if (!unitKey.equals(expectedUnit, ignoreCase = true)) {
+                jr.skipValue()
+                continue
+            }
+            if (jr.peek() != JsonToken.BEGIN_ARRAY) {
+                jr.skipValue()
+                continue
+            }
+            val list = tagFacts.getOrPut(tag) { ArrayList(32) }
+            jr.beginArray()
+            while (jr.hasNext()) {
+                readFactObject(jr, list, minEndYear)
+            }
+            jr.endArray()
+        }
+        jr.endObject()
+    }
+
+    private fun readFactObject(
+        jr: JsonReader,
+        out: MutableList<FactPoint>,
+        minEndYear: Int,
+    ) {
+        if (jr.peek() != JsonToken.BEGIN_OBJECT) {
+            jr.skipValue()
+            return
+        }
+        var start: String? = null
+        var end: String? = null
+        var filed: String? = null
+        var form: String? = null
+        var accn: String? = null
+        var value = Double.NaN
+
+        jr.beginObject()
+        while (jr.hasNext()) {
+            when (jr.nextName()) {
+                "start" -> start = nextStringOrNull(jr)
+                "end" -> end = nextStringOrNull(jr)
+                "filed" -> filed = nextStringOrNull(jr)
+                "form" -> form = nextStringOrNull(jr)
+                "accn" -> accn = nextStringOrNull(jr)
+                "val" -> value = nextDoubleOrNaN(jr)
+                else -> jr.skipValue()
+            }
+        }
+        jr.endObject()
+
+        val cleanEnd = end?.takeIf { it.length >= 10 } ?: return
+        val endYear = TtmReconstructor.parseYearFast(cleanEnd) ?: return
+        if (endYear < minEndYear) return
+        val cleanForm = form.orEmpty()
+        if (cleanForm !in ANNUAL_FORMS && cleanForm !in QUARTER_FORMS) return
+        if (value.isNaN() || !value.isFinite()) return
+
+        out.add(
+            FactPoint(
+                start = start?.takeIf { it.length >= 10 },
+                end = cleanEnd.substring(0, 10),
+                filed = filed?.takeIf { it.length >= 10 }?.substring(0, 10).orEmpty(),
+                form = cleanForm,
+                accn = accn,
+                value = value,
+            ),
+        )
+    }
+
+    private fun nextStringOrNull(jr: JsonReader): String? =
+        if (jr.peek() == JsonToken.NULL) {
+            jr.nextNull()
+            null
+        } else {
+            jr.nextString()
+        }
+
+    private fun nextDoubleOrNaN(jr: JsonReader): Double = when (jr.peek()) {
+        JsonToken.NULL -> {
+            jr.nextNull()
+            Double.NaN
+        }
+        JsonToken.NUMBER -> jr.nextDouble()
+        JsonToken.STRING -> jr.nextString().toDoubleOrNull() ?: Double.NaN
+        else -> {
+            jr.skipValue()
+            Double.NaN
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Assembly: Fallback chains + YTD de-cumulation + Zero double-counting debt
+    // -----------------------------------------------------------------
+
+    private fun assemblePeriods(
+        ticker: String,
+        tagFacts: Map<String, List<FactPoint>>,
+    ): List<FinancialPeriodEntity> {
+        val annualEnds = collectDistinctEnds(tagFacts, isAnnual = true)
+            .sorted()
+            .takeLast(MAX_ANNUAL_PERIODS)
+        val quarterEnds = collectDistinctEnds(tagFacts, isAnnual = false)
+            .sorted()
+            .takeLast(MAX_QUARTER_PERIODS)
+
+        val result = ArrayList<FinancialPeriodEntity>(annualEnds.size + quarterEnds.size)
+
+        // Pre-resolve annual series per concept (ordered fallback chain, newest filingDate wins)
+        val annRev = resolveFlowSeries(tagFacts, REVENUE_TAGS, isAnnual = true)
+        val annEbit = resolveFlowSeries(tagFacts, EBIT_TAGS, isAnnual = true)
+        val annNi = resolveFlowSeries(tagFacts, NET_INCOME_TAGS, isAnnual = true)
+        val annOcf = resolveFlowSeries(tagFacts, OCF_TAGS, isAnnual = true)
+        val annCapex = resolveFlowSeries(tagFacts, CAPEX_TAGS, isAnnual = true)
+        val annSbc = resolveFlowSeries(tagFacts, SBC_TAGS, isAnnual = true)
+        val annDiv = resolveFlowSeries(tagFacts, DIVIDENDS_PAID_TAGS, isAnnual = true)
+        val annTax = resolveFlowSeries(tagFacts, TAX_TAGS, isAnnual = true)
+        val annPretax = resolveFlowSeries(tagFacts, PRETAX_TAGS, isAnnual = true)
+        val annDiluted = resolveFlowSeries(tagFacts, DILUTED_SHARES_TAGS, isAnnual = true)
+        val annEq = resolveInstantSeries(tagFacts, EQUITY_TAGS, isAnnual = true)
+        val annMin = resolveInstantSeries(tagFacts, MINORITY_TAGS, isAnnual = true)
+        val annCash = resolveInstantSeries(tagFacts, CASH_TAGS, isAnnual = true)
+        val annSharesEnd = resolveInstantSeries(tagFacts, PERIOD_END_SHARES_TAGS, isAnnual = true)
+        val annDebt = resolveTotalDebtSeries(tagFacts, isAnnual = true)
+
+        for (end in annualEnds) {
+            val anchor = annNi[end] ?: annRev[end] ?: annEq[end] ?: continue
+            result.add(
+                FinancialPeriodEntity(
+                    ticker = ticker,
+                    periodEnd = end,
+                    periodType = FinancialPeriodEntity.PeriodType.ANNUAL,
+                    periodStart = anchor.start,
+                    filingDate = anchor.filed.ifBlank { end },
+                    filingVersion = anchor.accn,
+                    accountingBasis = "CON",
+                    revenue = annRev[end]?.value,
+                    ebit = annEbit[end]?.value,
+                    netIncome = annNi[end]?.value,
+                    operatingCashFlow = annOcf[end]?.value,
+                    capex = annCapex[end]?.value,
+                    stockBasedCompensation = annSbc[end]?.value,
+                    totalDebt = annDebt[end],
+                    cashAndEquivalents = annCash[end]?.value,
+                    shareholdersEquity = annEq[end]?.value,
+                    minorityInterest = annMin[end]?.value,
+                    periodEndShares = annSharesEnd[end]?.value,
+                    dilutedShares = annDiluted[end]?.value,
+                    dividendsPaid = annDiv[end]?.value,
+                    taxExpense = annTax[end]?.value,
+                    pretaxIncome = annPretax[end]?.value,
+                    source = FinancialPeriodEntity.Source.SEC_10K,
+                ),
+            )
+        }
+
+        // Quarterly series: income lines prefer isolated ~90d, cash-flow lines also de-cumulate YTD
+        val qRev = resolveQuarterFlowSeries(tagFacts, REVENUE_TAGS)
+        val qEbit = resolveQuarterFlowSeries(tagFacts, EBIT_TAGS)
+        val qNi = resolveQuarterFlowSeries(tagFacts, NET_INCOME_TAGS)
+        val qOcf = resolveQuarterFlowSeries(tagFacts, OCF_TAGS)
+        val qCapex = resolveQuarterFlowSeries(tagFacts, CAPEX_TAGS)
+        val qSbc = resolveQuarterFlowSeries(tagFacts, SBC_TAGS)
+        val qDiv = resolveQuarterFlowSeries(tagFacts, DIVIDENDS_PAID_TAGS)
+        val qTax = resolveQuarterFlowSeries(tagFacts, TAX_TAGS)
+        val qPretax = resolveQuarterFlowSeries(tagFacts, PRETAX_TAGS)
+        val qDiluted = resolveQuarterFlowSeries(tagFacts, DILUTED_SHARES_TAGS)
+        val qEq = resolveInstantSeries(tagFacts, EQUITY_TAGS, isAnnual = false)
+        val qMin = resolveInstantSeries(tagFacts, MINORITY_TAGS, isAnnual = false)
+        val qCash = resolveInstantSeries(tagFacts, CASH_TAGS, isAnnual = false)
+        val qSharesEnd = resolveInstantSeries(tagFacts, PERIOD_END_SHARES_TAGS, isAnnual = false)
+        val qDebt = resolveTotalDebtSeries(tagFacts, isAnnual = false)
+
+        for (end in quarterEnds) {
+            val anchor = qNi[end] ?: qRev[end] ?: continue
+            result.add(
+                FinancialPeriodEntity(
+                    ticker = ticker,
+                    periodEnd = end,
+                    periodType = FinancialPeriodEntity.PeriodType.QUARTERLY,
+                    periodStart = anchor.start,
+                    filingDate = anchor.filed.ifBlank { end },
+                    filingVersion = anchor.accn,
+                    accountingBasis = "CON",
+                    revenue = qRev[end]?.value,
+                    ebit = qEbit[end]?.value,
+                    netIncome = qNi[end]?.value,
+                    operatingCashFlow = qOcf[end]?.value,
+                    capex = qCapex[end]?.value,
+                    stockBasedCompensation = qSbc[end]?.value,
+                    totalDebt = qDebt[end],
+                    cashAndEquivalents = qCash[end]?.value,
+                    shareholdersEquity = qEq[end]?.value,
+                    minorityInterest = qMin[end]?.value,
+                    periodEndShares = qSharesEnd[end]?.value,
+                    dilutedShares = qDiluted[end]?.value,
+                    dividendsPaid = qDiv[end]?.value,
+                    taxExpense = qTax[end]?.value,
+                    pretaxIncome = qPretax[end]?.value,
+                    source = FinancialPeriodEntity.Source.SEC_10Q,
+                ),
+            )
+        }
+
+        return result
+    }
+
+    private fun collectDistinctEnds(
+        tagFacts: Map<String, List<FactPoint>>,
+        isAnnual: Boolean,
+    ): Set<String> {
+        val ends = HashSet<String>()
+        val anchorTags = NET_INCOME_TAGS + REVENUE_TAGS + EQUITY_TAGS
+        for (tag in anchorTags) {
+            val facts = tagFacts[tag] ?: continue
+            for (f in facts) {
+                if (isAnnual) {
+                    if (f.form !in ANNUAL_FORMS) continue
+                    val start = f.start
+                    if (start != null) {
+                        val days = TtmReconstructor.daysBetween(start, f.end) ?: continue
+                        if (days !in MIN_ANNUAL_DAYS..MAX_ANNUAL_DAYS) continue
+                    }
+                    ends.add(f.end)
+                } else {
+                    if (f.form !in QUARTER_FORMS) continue
+                    val start = f.start ?: continue
+                    val days = TtmReconstructor.daysBetween(start, f.end) ?: continue
+                    if (days in MIN_QUARTER_DAYS..MAX_QUARTER_DAYS) {
+                        ends.add(f.end)
+                    }
+                }
+            }
+        }
+        return ends
+    }
+
+    /** Resolves annual duration facts across an ordered fallback chain (earlier tag wins per periodEnd; newest filed wins per tag). */
+    private fun resolveFlowSeries(
+        tagFacts: Map<String, List<FactPoint>>,
+        tags: List<String>,
+        isAnnual: Boolean,
+    ): Map<String, FactPoint> {
+        val merged = HashMap<String, FactPoint>()
+        for (tag in tags) {
+            val facts = tagFacts[tag] ?: continue
+            val perTag = HashMap<String, FactPoint>()
+            for (f in facts) {
+                if (isAnnual && f.form !in ANNUAL_FORMS) continue
+                if (!isAnnual && f.form !in QUARTER_FORMS) continue
+                val start = f.start ?: continue
+                val days = TtmReconstructor.daysBetween(start, f.end) ?: continue
+                val ok = if (isAnnual) days in MIN_ANNUAL_DAYS..MAX_ANNUAL_DAYS else days in MIN_QUARTER_DAYS..MAX_QUARTER_DAYS
+                if (!ok) continue
+                val prev = perTag[f.end]
+                if (prev == null || f.filed >= prev.filed) perTag[f.end] = f
+            }
+            for ((end, fp) in perTag) {
+                merged.putIfAbsent(end, fp)
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Resolves isolated quarterly flow facts (~90d) AND automatically de-cumulates
+     * YTD 10-Q facts (6M - Q1, 9M - 6M grouped by fiscal-year `start` date), which
+     * SEC filers use for Operating Cash Flow, CapEx, SBC, and Dividends Paid.
+     */
+    private fun resolveQuarterFlowSeries(
+        tagFacts: Map<String, List<FactPoint>>,
+        tags: List<String>,
+    ): Map<String, FactPoint> {
+        val merged = HashMap<String, FactPoint>()
+        for (tag in tags) {
+            val facts = tagFacts[tag] ?: continue
+            val isolated = HashMap<String, FactPoint>()
+            // startDate -> endDate -> newest YTD FactPoint
+            val ytdByStart = HashMap<String, HashMap<String, FactPoint>>()
+
+            for (f in facts) {
+                if (f.form !in QUARTER_FORMS) continue
+                val start = f.start ?: continue
+                val days = TtmReconstructor.daysBetween(start, f.end) ?: continue
+                when {
+                    days in MIN_QUARTER_DAYS..MAX_QUARTER_DAYS -> {
+                        val prev = isolated[f.end]
+                        if (prev == null || f.filed >= prev.filed) isolated[f.end] = f
+                        val byEnd = ytdByStart.getOrPut(start) { HashMap() }
+                        val prevAcc = byEnd[f.end]
+                        if (prevAcc == null || f.filed >= prevAcc.filed) byEnd[f.end] = f
+                    }
+                    days in 140L..305L -> {
+                        val byEnd = ytdByStart.getOrPut(start) { HashMap() }
+                        val prevAcc = byEnd[f.end]
+                        if (prevAcc == null || f.filed >= prevAcc.filed) byEnd[f.end] = f
+                    }
+                }
+            }
+
+            // De-cumulate consecutive YTD snapshots within the same fiscal year (`start`)
+            for ((_, endMap) in ytdByStart) {
+                if (endMap.size < 2) continue
+                val sorted = endMap.values.sortedBy { it.end }
+                for (i in 1 until sorted.size) {
+                    val prev = sorted[i - 1]
+                    val curr = sorted[i]
+                    if (isolated.containsKey(curr.end)) continue
+                    val step = TtmReconstructor.daysBetween(prev.end, curr.end) ?: continue
+                    if (step in MIN_QUARTER_DAYS..MAX_QUARTER_DAYS) {
+                        isolated[curr.end] = curr.copy(
+                            start = prev.end,
+                            value = curr.value - prev.value,
+                        )
+                    }
+                }
+            }
+
+            for ((end, fp) in isolated) {
+                merged.putIfAbsent(end, fp)
+            }
+        }
+        return merged
+    }
+
+    /** Resolves balance-sheet instant facts (`start == null`) across ordered fallback tags. */
+    private fun resolveInstantSeries(
+        tagFacts: Map<String, List<FactPoint>>,
+        tags: List<String>,
+        isAnnual: Boolean,
+    ): Map<String, FactPoint> {
+        val merged = HashMap<String, FactPoint>()
+        for (tag in tags) {
+            val facts = tagFacts[tag] ?: continue
+            val perTag = HashMap<String, FactPoint>()
+            for (f in facts) {
+                if (isAnnual && f.form !in ANNUAL_FORMS) continue
+                if (!isAnnual && f.form !in QUARTER_FORMS) continue
+                val prev = perTag[f.end]
+                if (prev == null || f.filed >= prev.filed) perTag[f.end] = f
+            }
+            for ((end, fp) in perTag) {
+                merged.putIfAbsent(end, fp)
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Combines short-term and long-term debt WITHOUT double counting:
+     *  1. If `LongTermDebtNoncurrent` exists -> add `DebtCurrent` (preferred) OR
+     *     (`LongTermDebtCurrent` + `ShortTermBorrowings`). Never also add `LongTermDebt`!
+     *  2. Else if `LongTermDebt` (which already includes current portion of LT debt!) exists ->
+     *     add ONLY `ShortTermBorrowings` (never `LongTermDebtCurrent` or `DebtCurrent`!).
+     *  3. Else if only current debt exists (`DebtCurrent` or `ShortTermBorrowings`/`LongTermDebtCurrent`) -> use it.
+     *  4. If NO debt tag exists for a period -> stays `null` (never fabricated as 0.0).
+     */
+    private fun resolveTotalDebtSeries(
+        tagFacts: Map<String, List<FactPoint>>,
+        isAnnual: Boolean,
+    ): Map<String, Double> {
+        val nonCurrent = resolveInstantSeries(tagFacts, DEBT_NONCURRENT_TAGS, isAnnual)
+        val totalLt = resolveInstantSeries(tagFacts, DEBT_TOTAL_LT_TAGS, isAnnual)
+        val debtCurrent = resolveInstantSeries(tagFacts, DEBT_CURRENT_TOTAL_TAGS, isAnnual)
+        val ltCurrent = resolveInstantSeries(tagFacts, DEBT_LT_CURRENT_TAGS, isAnnual)
+        val stBorrow = resolveInstantSeries(tagFacts, DEBT_SHORT_TERM_TAGS, isAnnual)
+
+        val allEnds = HashSet<String>()
+        allEnds.addAll(nonCurrent.keys)
+        allEnds.addAll(totalLt.keys)
+        allEnds.addAll(debtCurrent.keys)
+        allEnds.addAll(ltCurrent.keys)
+        allEnds.addAll(stBorrow.keys)
+
+        val out = HashMap<String, Double>(allEnds.size)
+        for (end in allEnds) {
+            val nc = nonCurrent[end]?.value
+            val tlt = totalLt[end]?.value
+            val dc = debtCurrent[end]?.value
+            val ltc = ltCurrent[end]?.value
+            val stb = stBorrow[end]?.value
+
+            val total: Double? = when {
+                nc != null -> {
+                    val currentLeg = dc ?: ((ltc ?: 0.0) + (stb ?: 0.0))
+                    nc + currentLeg
+                }
+                tlt != null -> {
+                    // LongTermDebt already includes current portion of long-term debt;
+                    // only pure short-term borrowings (commercial paper / lines) may be added.
+                    tlt + (stb ?: 0.0)
+                }
+                dc != null -> dc
+                ltc != null || stb != null -> (ltc ?: 0.0) + (stb ?: 0.0)
+                else -> null
+            }
+            if (total != null && total.isFinite()) {
+                out[end] = total
+            }
+        }
+        return out
+    }
+}

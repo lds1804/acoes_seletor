@@ -44,7 +44,7 @@ object HttpConfig {
     val CVM_DFP_YEARS: List<Int>
         get() {
             val y = LocalDate.now().year
-            return (1..5).map { y - it }
+            return (1..7).map { y - it }
         }
 
     /**

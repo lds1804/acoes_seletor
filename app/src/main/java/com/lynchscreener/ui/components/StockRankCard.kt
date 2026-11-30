@@ -30,8 +30,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lynchscreener.domain.model.AssetClassClassifier
 import com.lynchscreener.domain.model.LynchFlag
 import com.lynchscreener.domain.model.Market
+import com.lynchscreener.domain.model.QualityStatus
 import com.lynchscreener.domain.model.RankingItem
 import com.lynchscreener.ui.format.Formatters
 import com.lynchscreener.ui.theme.LocalLynchColors
@@ -158,18 +160,38 @@ fun StockRankCard(
                 Spacer(Modifier.width(6.dp))
                 MiniSeal(text = "Caixa Líq.", color = colors.positive)
             }
-            if (flags.isNotEmpty()) {
-                Spacer(Modifier.width(6.dp))
-                val primary = flags.first()
-                val extra = if (flags.size > 1) " +${flags.size - 1}" else ""
-                val tone = if (primary in SEVERE_FLAGS) colors.negative else colors.scoreNeutral
-                MiniSeal(text = "⚠ ${primary.label}$extra", color = tone)
+            val qStatus = c.parsedQualityStatus
+            val qFlags = c.parsedQualityFlags
+            when {
+                qStatus == QualityStatus.QUARANTINED -> {
+                    Spacer(Modifier.width(6.dp))
+                    val reason = qFlags.firstOrNull { it.quarantines }?.label ?: "Quarentena"
+                    MiniSeal(text = "⛔ $reason", color = colors.negative)
+                }
+                qFlags.isNotEmpty() -> {
+                    Spacer(Modifier.width(6.dp))
+                    val primary = qFlags.first()
+                    val extra = if (qFlags.size > 1) " +${qFlags.size - 1}" else ""
+                    MiniSeal(text = "⚠ ${primary.label}$extra", color = colors.scoreNeutral)
+                }
+                flags.isNotEmpty() -> {
+                    Spacer(Modifier.width(6.dp))
+                    val primary = flags.first()
+                    val extra = if (flags.size > 1) " +${flags.size - 1}" else ""
+                    val tone = if (primary in SEVERE_FLAGS) colors.negative else colors.scoreNeutral
+                    MiniSeal(text = "⚠ ${primary.label}$extra", color = tone)
+                }
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Row 3: Divided 5-column institutional metric strip
+        // Row 3: Divided 5-column institutional metric strip (shows ROIC for non-financials)
+        val isFin = AssetClassClassifier.isFinancial(c.sector, c.subsector)
+        val showRoic = !isFin && c.roic != null
+        val profLabel = if (showRoic) "ROIC" else "ROE"
+        val profValue = if (showRoic) c.roic else c.roe
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -193,15 +215,16 @@ fun StockRankCard(
             )
             MetricDivider(colors.borderSubtle)
             IndicatorValue(
-                label = "P/VP",
-                value = Formatters.ratio(c.pb),
+                label = if (c.cashConversion != null && !isFin) "FCF/L" else "P/VP",
+                value = if (c.cashConversion != null && !isFin) Formatters.percent(c.cashConversion) else Formatters.ratio(c.pb),
+                valueColor = if (c.cashConversion != null && !isFin && c.cashConversion < 0.60) colors.scoreNeutral else Color.Unspecified,
                 modifier = Modifier.weight(1f).padding(start = 6.dp),
             )
             MetricDivider(colors.borderSubtle)
             IndicatorValue(
-                label = "ROE",
-                value = Formatters.percent(c.roe),
-                valueColor = if ((c.roe ?: 0.0) >= 0.20) colors.positive else Color.Unspecified,
+                label = profLabel,
+                value = Formatters.percent(profValue),
+                valueColor = if ((profValue ?: 0.0) >= 0.18) colors.positive else Color.Unspecified,
                 modifier = Modifier.weight(1.08f).padding(start = 6.dp),
             )
             MetricDivider(colors.borderSubtle)

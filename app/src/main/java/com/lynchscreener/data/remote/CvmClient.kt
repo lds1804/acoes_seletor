@@ -1,5 +1,8 @@
 package com.lynchscreener.data.remote
 
+import com.lynchscreener.data.local.dao.SyncHttpCacheDao
+import com.lynchscreener.data.local.entity.FinancialPeriodEntity
+import com.lynchscreener.data.local.entity.SyncHttpCacheEntity
 import com.lynchscreener.data.remote.HttpConfig.CVM_DFP_BPP_CSV
 import com.lynchscreener.data.remote.HttpConfig.CVM_DFP_DRE_CSV
 import com.lynchscreener.data.remote.HttpConfig.CVM_DFP_YEARS
@@ -12,6 +15,7 @@ import com.lynchscreener.data.remote.HttpConfig.CVM_ITR_ZIP
 import com.lynchscreener.data.remote.HttpConfig.CVM_USER_AGENT
 import com.lynchscreener.data.remote.dto.CvmCompanyRaw
 import com.lynchscreener.data.remote.dto.EarningsBasis
+import com.lynchscreener.data.remote.parser.CvmStreamParser
 import java.io.File
 import java.time.LocalDate
 import java.util.zip.ZipFile
@@ -47,6 +51,98 @@ class CvmClient(
 ) {
 
     /**
+     * Zero-OOM streaming FCA ticker -> CNPJ/CD_CVM mapping directly from `ZipInputStream`
+     * (includes both Ações and Units, excludes BDRs).
+     */
+    suspend fun streamFcaMapping(
+        fcaYear: Int = LocalDate.now().year,
+        cacheDao: SyncHttpCacheDao? = null,
+    ): CvmStreamParser.FcaMapping {
+        val candidates = listOf(fcaYear, fcaYear - 1).distinct()
+        var lastError: Exception? = null
+        for (year in candidates) {
+            val url = CVM_FCA_TICKERS.format(year)
+            try {
+                val res = client.streamConditionalGet(
+                    url = url,
+                    headers = mapOf("User-Agent" to CVM_USER_AGENT),
+                ) { stream, _ ->
+                    CvmStreamParser.parseFcaZipStream(stream)
+                }
+                if (res is ConditionalStreamResult.Ok && res.value.byTicker.isNotEmpty()) {
+                    cacheDao?.upsert(
+                        SyncHttpCacheEntity(
+                            url = url,
+                            etag = res.etag,
+                            lastModified = res.lastModified,
+                            checkedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    return res.value
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("Falha ao baixar FCA da CVM em streaming")
+    }
+
+    /**
+     * Zero-OOM streaming parser for a single CVM DFP or ITR ZIP archive (`ZipInputStream`
+     * directly over the HTTP response body — never extracts the archive to disk).
+     *
+     * Returns `null` on HTTP 304 Not Modified when `ETag`/`If-Modified-Since` matches.
+     */
+    suspend fun streamStatementZip(
+        year: Int,
+        isItr: Boolean,
+        targetsByCnpj: Map<String, CvmStreamParser.TargetIssuer>,
+        cacheDao: SyncHttpCacheDao? = null,
+    ): List<FinancialPeriodEntity>? {
+        if (targetsByCnpj.isEmpty()) return emptyList()
+        val url = if (isItr) CVM_ITR_ZIP.format(year) else CVM_DFP_ZIP.format(year)
+        val cached = cacheDao?.get(url)
+        val res = client.streamConditionalGet(
+            url = url,
+            headers = mapOf("User-Agent" to CVM_USER_AGENT),
+            etag = cached?.etag,
+            lastModified = cached?.lastModified,
+        ) { stream, _ ->
+            CvmStreamParser.parseStatementZipStream(
+                inputStream = stream,
+                targetsByCnpj = targetsByCnpj,
+                isItr = isItr,
+            )
+        }
+        return when (res) {
+            is ConditionalStreamResult.NotModified -> {
+                cacheDao?.upsert(
+                    SyncHttpCacheEntity(
+                        url = url,
+                        etag = cached?.etag,
+                        lastModified = cached?.lastModified,
+                        checkedAt = System.currentTimeMillis(),
+                    ),
+                )
+                null
+            }
+            is ConditionalStreamResult.Ok -> {
+                cacheDao?.upsert(
+                    SyncHttpCacheEntity(
+                        url = url,
+                        etag = res.etag ?: cached?.etag,
+                        lastModified = res.lastModified ?: cached?.lastModified,
+                        checkedAt = System.currentTimeMillis(),
+                    ),
+                )
+                res.value
+            }
+        }
+    }
+
+    /**
      * Ticker (e.g. "PETR4") -> CNPJ. Only equity classes (ON/PN/UNT) are kept,
      * so debentures and BDRs registered in the same file are ignored.
      */
@@ -73,10 +169,14 @@ class CvmClient(
                             val cells = splitCsv(line)
                             if (cells.size < idx.size) continue
                             val assetType = cells.getOrNull(idx.assetType) ?: continue
-                            if (!assetType.contains("Ações", ignoreCase = true)) continue
+                            val isEquityOrUnit = assetType.contains("Ações", ignoreCase = true) ||
+                                assetType.contains("Unit", ignoreCase = true) ||
+                                (assetType.contains("Certificado de Depósito", ignoreCase = true) &&
+                                    !assetType.contains("BDR", ignoreCase = true))
+                            if (!isEquityOrUnit) continue
                             val ticker = cells.getOrNull(idx.ticker)?.trim().orEmpty()
                             val cnpj = cells.getOrNull(idx.cnpj)?.trim().orEmpty()
-                            if (ticker.isBlank() || cnpj.isBlank()) continue
+                            if (ticker.isBlank() || cnpj.isBlank() || !CvmStreamParser.isDomesticB3EquityTicker(ticker)) continue
                             map[ticker.uppercase()] = cnpj
                         }
                         map

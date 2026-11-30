@@ -393,7 +393,7 @@ object CrossSectionalScorer {
      *
      * Returns an `Array<Double?>` aligned with [eligible] indices.
      */
-    internal fun buildMetricPool(
+    private fun buildMetricPool(
         eligible: List<EvaluatedRow>,
         lowerIsBetter: Boolean,
         extractor: (EvaluatedRow) -> Double?,
@@ -463,11 +463,13 @@ object CrossSectionalScorer {
             val cIdx = eligible[i].input.assetClass.ordinal
             classPools[cIdx][classPos[cIdx]++] = w
             val sec = eligible[i].input.sector
-            val sArr = if (!sec.isNullOrBlank()) sectorPools[sec] else null
-            if (sArr != null) {
-                val p = sectorPos[sec]!!
-                sArr[p] = w
-                sectorPos[sec] = p + 1
+            if (!sec.isNullOrBlank()) {
+                val sArr = sectorPools[sec]
+                if (sArr != null) {
+                    val p = sectorPos[sec]!!
+                    sArr[p] = w
+                    sectorPos[sec] = p + 1
+                }
             }
         }
 

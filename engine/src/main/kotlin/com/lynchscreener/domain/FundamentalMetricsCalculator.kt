@@ -5,7 +5,10 @@ import com.lynchscreener.domain.model.CompanyScoringInput
 import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RawPeriod
 import com.lynchscreener.domain.model.SplitEvent
+import java.util.AbstractMap
+import java.util.AbstractSet
 import java.util.Arrays
+import java.util.Collections
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -91,6 +94,7 @@ object FundamentalMetricsCalculator {
         asOfDate: String? = null,
         growthWindowYears: Int = 7,
     ): ComputedMetrics {
+        val scratch = scratchHolder.get()
         val splits = input.snapshot.splits
         val series = TtmReconstructor.reconstruct(input.periods, splits, asOfDate)
         val annuals = series.annuals
@@ -200,20 +204,20 @@ object FundamentalMetricsCalculator {
 
         var roe3Sum = 0.0
         var roe3Cnt = 0
-        val roe5Buf = DoubleArray(5)
+        val roe5Buf = scratch.roe5Buf
         var roe5Cnt = 0
 
         var cc3Sum = 0.0
         var cc3Cnt = 0
 
         var lossYearsInLast5 = 0
-        val prof5Buf = DoubleArray(5)
+        val prof5Buf = scratch.prof5Buf
         var prof5Cnt = 0
         var prof5PosCnt = 0
 
-        val opMarginBuf = DoubleArray(10)
+        val opMarginBuf = scratch.opMarginBuf
         var opMarginCnt = 0
-        val netMarginBuf = DoubleArray(10)
+        val netMarginBuf = scratch.netMarginBuf
         var netMarginCnt = 0
 
         var prevShares = Double.NaN
@@ -233,16 +237,37 @@ object FundamentalMetricsCalculator {
         // so ancient 6-10y-old EPS glitches do not permanently quarantine clean 5-year series.
         val shareCheckStart = (nAnn - 4).coerceAtLeast(0)
 
-        val annualHistory = LinkedHashMap<Int, Double>(nAnn)
+        val histYears = if (nAnn > 0) IntArray(nAnn) else EMPTY_INT_ARRAY
+        val histVals = if (nAnn > 0) DoubleArray(nAnn) else EMPTY_DOUBLE_ARRAY
+        var histCnt = 0
 
         for (i in 0 until nAnn) {
             val p = annuals[i]
 
-            // Annual net income history
+            // Annual net income history (dedup ascending year in compact primitive arrays)
             val ni = p.netIncome
             if (ni != null) {
-                val yr = TtmReconstructor.parseYearFast(p.periodEnd)
-                if (yr != null) annualHistory[yr] = ni
+                val yr = TtmReconstructor.parseYearOrNeg(p.periodEnd)
+                if (yr >= 0) {
+                    if (histCnt > 0 && histYears[histCnt - 1] == yr) {
+                        histVals[histCnt - 1] = ni
+                    } else {
+                        var foundIdx = -1
+                        for (k in 0 until histCnt) {
+                            if (histYears[k] == yr) {
+                                foundIdx = k
+                                break
+                            }
+                        }
+                        if (foundIdx >= 0) {
+                            histVals[foundIdx] = ni
+                        } else {
+                            histYears[histCnt] = yr
+                            histVals[histCnt] = ni
+                            histCnt++
+                        }
+                    }
+                }
             }
 
             // Split-adjusted shares for symmetric jump (active window), mismatch, & 3y dilution
@@ -586,7 +611,7 @@ object FundamentalMetricsCalculator {
             latestCash = cash,
             maxConsecutiveShareJump = maxConsecutiveShareJump,
             hasShareBasisMismatch = hasShareBasisMismatch,
-            annualNetIncomeHistory = annualHistory,
+            annualNetIncomeHistory = if (histCnt == 0) emptyMap() else CompactIntDoubleMap(histYears, histVals, histCnt),
         )
     }
 
@@ -643,9 +668,10 @@ object FundamentalMetricsCalculator {
         if (niCount < 3) return null
         val useEpsMode = shareBearingCount >= 3
 
-        val xs = DoubleArray(win)
-        val ys = DoubleArray(win)
-        val allSeries = DoubleArray(win)
+        val scratch = scratchHolder.get()
+        val xs = scratch.xs
+        val ys = scratch.ys
+        val allSeries = scratch.allSeries
         var posCnt = 0
         var allCnt = 0
         var firstDay = Long.MIN_VALUE
@@ -663,7 +689,8 @@ object FundamentalMetricsCalculator {
             }
             allSeries[allCnt++] = value
             if (value > 0.0) {
-                val day = TtmReconstructor.isoToEpochDay(p.periodEnd) ?: continue
+                val day = TtmReconstructor.isoToEpochDayOrMin(p.periodEnd)
+                if (day == Long.MIN_VALUE) continue
                 if (firstDay == Long.MIN_VALUE) firstDay = day
                 xs[posCnt] = (day - firstDay) / 365.25
                 ys[posCnt] = ln(value)
@@ -693,7 +720,7 @@ object FundamentalMetricsCalculator {
             }
         }
 
-        val yoyBuf = DoubleArray((win - 1).coerceAtLeast(1))
+        val yoyBuf = scratch.yoyBuf
         var yoyCnt = 0
         for (k in 1 until allCnt) {
             val prev = allSeries[k - 1]
@@ -783,5 +810,61 @@ object FundamentalMetricsCalculator {
         if (prevEq == null || currEq == null || prevEq <= 0.0 || currEq <= 0.0) return false
         val eqRatio = currEq / prevEq
         return eqRatio >= 1.25 && eqRatio >= 0.72 * ratio
+    }
+
+    private val EMPTY_INT_ARRAY = IntArray(0)
+    private val EMPTY_DOUBLE_ARRAY = DoubleArray(0)
+
+    private class MetricsScratch {
+        val roe5Buf = DoubleArray(5)
+        val prof5Buf = DoubleArray(5)
+        val opMarginBuf = DoubleArray(10)
+        val netMarginBuf = DoubleArray(10)
+        val xs = DoubleArray(10)
+        val ys = DoubleArray(10)
+        val allSeries = DoubleArray(10)
+        val yoyBuf = DoubleArray(10)
+    }
+
+    private val scratchHolder = object : ThreadLocal<MetricsScratch>() {
+        override fun initialValue(): MetricsScratch = MetricsScratch()
+    }
+
+    private class CompactIntDoubleMap(
+        private val keys: IntArray,
+        private val vals: DoubleArray,
+        private val count: Int,
+    ) : AbstractMap<Int, Double>() {
+        override val size: Int get() = count
+
+        override fun get(key: Int): Double? {
+            for (i in 0 until count) {
+                if (keys[i] == key) return vals[i]
+            }
+            return null
+        }
+
+        override fun containsKey(key: Int): Boolean {
+            for (i in 0 until count) {
+                if (keys[i] == key) return true
+            }
+            return false
+        }
+
+        override val entries: Set<Map.Entry<Int, Double>>
+            get() = object : AbstractSet<Map.Entry<Int, Double>>() {
+                override val size: Int get() = count
+                override fun iterator(): MutableIterator<MutableMap.MutableEntry<Int, Double>> =
+                    object : MutableIterator<MutableMap.MutableEntry<Int, Double>> {
+                        private var idx = 0
+                        override fun hasNext(): Boolean = idx < count
+                        override fun next(): MutableMap.MutableEntry<Int, Double> {
+                            if (idx >= count) throw NoSuchElementException()
+                            val i = idx++
+                            return SimpleImmutableEntry(keys[i], vals[i])
+                        }
+                        override fun remove() = throw UnsupportedOperationException()
+                    }
+            }
     }
 }

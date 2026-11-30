@@ -30,44 +30,54 @@ object DataQualityGate {
         val isQuarantined: Boolean get() = status == QualityStatus.QUARANTINED
     }
 
+    private val VALID_RESULT = GateResult(status = QualityStatus.VALID, flags = emptyList())
+
     fun evaluate(
         input: CompanyScoringInput,
         metrics: FundamentalMetricsCalculator.ComputedMetrics,
     ): GateResult {
-        val flags = ArrayList<QualityFlag>(6)
+        var flags: ArrayList<QualityFlag>? = null
+        fun addFlag(flag: QualityFlag) {
+            var list = flags
+            if (list == null) {
+                list = ArrayList(4)
+                flags = list
+            }
+            list.add(flag)
+        }
 
         // -----------------------------------------------------------------
         // 1. Immediate Quarantine Rules
         // -----------------------------------------------------------------
         if (metrics.price == null || metrics.price <= 0.0) {
-            flags.add(QualityFlag.MISSING_PRICE)
+            addFlag(QualityFlag.MISSING_PRICE)
         }
         if (metrics.effectiveShares == null || metrics.effectiveShares <= 0.0) {
-            flags.add(QualityFlag.MISSING_SHARES)
+            addFlag(QualityFlag.MISSING_SHARES)
         }
         if (input.assetClass != AssetClass.FINANCIAL && (metrics.ttmRevenue == null || metrics.ttmRevenue <= 0.0)) {
-            flags.add(QualityFlag.MISSING_REVENUE)
+            addFlag(QualityFlag.MISSING_REVENUE)
         }
         if (metrics.ttmNetIncome == null) {
-            flags.add(QualityFlag.MISSING_NET_INCOME)
+            addFlag(QualityFlag.MISSING_NET_INCOME)
         }
         if ((input.assetClass == AssetClass.FINANCIAL || input.assetClass == AssetClass.REIT) && metrics.latestEquity == null) {
-            flags.add(QualityFlag.MISSING_EQUITY)
+            addFlag(QualityFlag.MISSING_EQUITY)
         }
         if (metrics.validAnnualCount < MIN_VALID_ANNUAL_YEARS) {
-            flags.add(QualityFlag.INSUFFICIENT_HISTORY)
+            addFlag(QualityFlag.INSUFFICIENT_HISTORY)
         }
 
         // Accounting identity check: |P/L - (P/VP / ROE)| / P/L > 15%
         if (hasAccountingIdentityMismatch(input, metrics)) {
-            flags.add(QualityFlag.IDENTITY_MISMATCH)
+            addFlag(QualityFlag.IDENTITY_MISMATCH)
         }
 
         // Unadjusted split/reverse-split detector: symmetric >= 1.50x ratio (catches 2:1 reverse split!)
         // OR >= 35% mismatch between periodEndShares and dilutedShares (catches 1000x XBRL scale bugs).
         val maxJump = metrics.maxConsecutiveShareJump
         if ((maxJump != null && maxJump >= MAX_UNADJUSTED_SHARE_JUMP) || metrics.hasShareBasisMismatch) {
-            flags.add(QualityFlag.UNADJUSTED_SHARE_JUMP)
+            addFlag(QualityFlag.UNADJUSTED_SHARE_JUMP)
         }
 
         // -----------------------------------------------------------------
@@ -76,48 +86,45 @@ object DataQualityGate {
         if (input.assetClass != AssetClass.FINANCIAL && input.assetClass != AssetClass.REIT) {
             val cc = metrics.cashConversion3y
             if (cc != null && cc < LOW_CASH_CONVERSION_THRESHOLD) {
-                flags.add(QualityFlag.LOW_CASH_CONVERSION)
+                addFlag(QualityFlag.LOW_CASH_CONVERSION)
             }
             if (metrics.ttmOcf == null || metrics.ttmCapex == null) {
-                flags.add(QualityFlag.MISSING_CASHFLOW_DATA)
+                addFlag(QualityFlag.MISSING_CASHFLOW_DATA)
             }
             if (metrics.latestDebt == null || metrics.latestCash == null) {
-                flags.add(QualityFlag.MISSING_DEBT_DATA)
+                addFlag(QualityFlag.MISSING_DEBT_DATA)
             }
         }
 
         val eq = metrics.latestEquity
         if (eq != null && (eq <= 0.0 || (metrics.pb != null && metrics.pb > TINY_EQUITY_PB_THRESHOLD))) {
-            flags.add(QualityFlag.NEGATIVE_OR_TINY_EQUITY)
+            addFlag(QualityFlag.NEGATIVE_OR_TINY_EQUITY)
         }
 
         if ((metrics.revenueYoY != null && metrics.revenueYoY < 0.0) ||
             (metrics.marginDeltaYoY != null && metrics.marginDeltaYoY < MARGIN_DROP_WARNING_THRESHOLD)
         ) {
-            flags.add(QualityFlag.DECELERATING_MOMENTUM)
+            addFlag(QualityFlag.DECELERATING_MOMENTUM)
         }
 
         if (metrics.lossYearsInLast5 > 0) {
-            flags.add(QualityFlag.LOSS_IN_SERIES)
+            addFlag(QualityFlag.LOSS_IN_SERIES)
         }
 
         if (metrics.ttmNetIncome != null && metrics.ttmNetIncome <= 0.0) {
-            flags.add(QualityFlag.NEGATIVE_TTM_EARNINGS)
+            addFlag(QualityFlag.NEGATIVE_TTM_EARNINGS)
         }
 
+        val finalFlags = flags ?: return VALID_RESULT
         var hasQuarantine = false
-        for (i in 0 until flags.size) {
-            if (flags[i].quarantines) {
+        for (i in 0 until finalFlags.size) {
+            if (finalFlags[i].quarantines) {
                 hasQuarantine = true
                 break
             }
         }
-        val status = when {
-            hasQuarantine -> QualityStatus.QUARANTINED
-            flags.isNotEmpty() -> QualityStatus.WARNING
-            else -> QualityStatus.VALID
-        }
-        return GateResult(status = status, flags = flags)
+        val status = if (hasQuarantine) QualityStatus.QUARANTINED else QualityStatus.WARNING
+        return GateResult(status = status, flags = finalFlags)
     }
 
     private fun hasAccountingIdentityMismatch(

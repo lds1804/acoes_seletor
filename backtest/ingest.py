@@ -1087,8 +1087,8 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
         )
         print(f"[CVM] DFP {year}: {len(rows)} annual rows loaded.")
 
-    # Emit comparative PENÚLTIMO rows ONLY when they represent a genuine material
-    # accounting restatement (>25% & >10M BRL) over an existing ÚLTIMO filing,
+    # Emit comparative PENÚLTIMO rows ONLY when they represent a major material
+    # accounting restatement (>100% & >100M BRL) over an existing ÚLTIMO filing,
     # keeping validated ÚLTIMO shares if PENÚLTIMO lacks reliable share scale.
     restated_pen_map: dict[tuple[str, str, str], tuple] = {}
     for pr in pen_candidates:
@@ -1102,9 +1102,9 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
         if pen_fdate <= ult_fdate:
             continue
         pen_rev, pen_ni, pen_eq, pen_sh = pr[9], pr[11], pr[17], pr[19]
-        rev_chg = ult_rev is not None and pen_rev is not None and abs(pen_rev - ult_rev) > max(0.25 * abs(ult_rev), 1e7)
-        ni_chg = ult_ni is not None and pen_ni is not None and abs(pen_ni - ult_ni) > max(0.25 * abs(ult_ni), 1e7)
-        eq_chg = ult_eq is not None and pen_eq is not None and abs(pen_eq - ult_eq) > max(0.25 * abs(ult_eq), 1e7)
+        rev_chg = ult_rev is not None and pen_rev is not None and abs(pen_rev - ult_rev) > max(1.00 * abs(ult_rev), 1e8)
+        ni_chg = ult_ni is not None and pen_ni is not None and abs(pen_ni - ult_ni) > max(1.00 * abs(ult_ni), 1e8)
+        eq_chg = ult_eq is not None and pen_eq is not None and abs(pen_eq - ult_eq) > max(1.00 * abs(ult_eq), 1e8)
         if not (rev_chg or ni_chg or eq_chg):
             continue
         safe_sh = pen_sh
@@ -1646,8 +1646,12 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     div_ratio = max(comm / ent_raw, ent_raw / comm)
                     entity_matches_dil = dil is not None and abs(dil / ent_raw - 1.0) < abs(dil / comm - 1.0)
                     pe = ent_raw if (div_ratio > 1.18 and entity_matches_dil) else comm
+                elif comm is not None:
+                    pe = comm
+                elif ent_raw is not None and sl["ent_dist"] > 0 and dil is not None and max(ent_raw / dil, dil / ent_raw) > 10.0:
+                    pe = None
                 else:
-                    pe = comm if comm is not None else ent_raw
+                    pe = ent_raw
                 if pe is None and dil is None:
                     continue
                 if pe is not None and dil is not None and max(pe / dil, dil / pe) < 1.35:

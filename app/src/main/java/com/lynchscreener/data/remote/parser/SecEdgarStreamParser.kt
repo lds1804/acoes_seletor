@@ -826,6 +826,7 @@ object SecEdgarStreamParser {
                         if (divRatio > 1.18 && entityMatchesDil) entRaw else comm
                     }
                     comm != null -> comm
+                    entRaw != null && slot.entityDist > 0L && dil != null && maxOf(entRaw / dil, dil / entRaw) > 10.0 -> null
                     else -> entRaw
                 }
                 if (pe == null && dil == null) continue

@@ -52,6 +52,59 @@ object CrossSectionalScorer {
     const val WINSOR_LOW_Q = 0.02
     const val WINSOR_HIGH_Q = 0.98
 
+    private const val M_EV_EBIT = 0
+    private const val M_FCF_YIELD = 1
+    private const val M_PEGY = 2
+    private const val M_PB_ADJ_ROE = 3
+    private const val M_PE = 4
+    private const val M_DY = 5
+    private const val M_EV_NORM_EBIT = 6
+    private const val M_PE_NORM = 7
+    private const val M_ROIC = 8
+    private const val M_ROIC_3Y = 9
+    private const val M_ROE = 10
+    private const val M_ROE_3Y = 11
+    private const val M_ROE_STD = 12
+    private const val M_GROWTH = 13
+    private const val M_REV_YOY = 14
+    private const val M_EARN_YOY = 15
+    private const val M_MARGIN_DELTA = 16
+    private const val M_CASH_CONV = 17
+    private const val M_DILUTION = 18
+    private const val M_NET_DEBT_EBIT = 19
+    private const val M_PROFIT_CONSIST = 20
+    private const val M_EARN_VOL = 21
+    private const val M_PAYOUT_COH = 22
+
+    private const val RAT_VAL_NF = 0
+    private const val RAT_VAL_FIN = 1
+    private const val RAT_VAL_CYC = 2
+    private const val RAT_PROF_FIN = 3
+    private const val RAT_PROF_NF = 4
+    private const val RAT_GROWTH = 5
+    private const val RAT_QUAL_FIN = 6
+    private const val RAT_QUAL_NF = 7
+
+    private val RATIONALE_DESCS = arrayOf(
+        "EV/EBIT, AdjFCF Yield e PEGY",
+        "P/VP ajustado ao ROE, P/L e DY",
+        "EV/EBIT e P/L normalizados pelo ciclo",
+        "ROE TTM, ROE médio 3a e estabilidade 5a",
+        "ROIC TTM e ROIC médio 3 anos",
+        "Regressão log-EPS 5–7a, receita YoY e margem YoY",
+        "Consistência de lucro, volatilidade e payout",
+        "FCF/Lucro 3a, diluição de ações e Dív.Líq/EBIT",
+    )
+
+    private val INSUFFICIENT_RATIONALE = Array(RATIONALE_DESCS.size) { i ->
+        "Dados insuficientes para ${RATIONALE_DESCS[i]}."
+    }
+
+    private val RATIONALE_TABLES = Array(RATIONALE_DESCS.size) { idx ->
+        val desc = RATIONALE_DESCS[idx]
+        Array(101) { p -> "Percentil $p% intra-setor/classe ($desc)." }
+    }
+
     private class EvaluatedRow(
         val index: Int,
         val input: CompanyScoringInput,
@@ -168,37 +221,32 @@ object CrossSectionalScorer {
             numSectors = numSectors,
         )
 
-        val pEvEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.evToEbit }
-        val pFcfYield = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.fcfYield }
-        val pPegy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.pegy }
-        val pPbAdjRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.pbAdjustedByRoe }
-        val pPe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.pe }
-        val pDy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.dividendYieldTtm }
-        val pEvNormEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.evToNormalizedEbit }
-        val pPeNorm = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.peNormalized }
+        val pEvEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EV_EBIT)
+        val pFcfYield = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_FCF_YIELD)
+        val pPegy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PEGY)
+        val pPbAdjRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PB_ADJ_ROE)
+        val pPe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PE)
+        val pDy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_DY)
+        val pEvNormEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EV_NORM_EBIT)
+        val pPeNorm = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PE_NORM)
 
-        val pRoic = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.roic }
-        val pRoic3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.roic3yAvg }
-        val pRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.roe }
-        val pRoe3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.roe3yAvg }
-        val pRoeStd = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.roe5yStdDev }
+        val pRoic = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROIC)
+        val pRoic3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROIC_3Y)
+        val pRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROE)
+        val pRoe3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROE_3Y)
+        val pRoeStd = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_ROE_STD)
 
-        val pGrowth = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.robustGrowth }
-        val pRevYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.revenueYoY }
-        val pEarnYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.earningsYoY }
-        val pMarginDelta = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.marginDeltaYoY }
+        val pGrowth = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_GROWTH)
+        val pRevYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_REV_YOY)
+        val pEarnYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_EARN_YOY)
+        val pMarginDelta = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_MARGIN_DELTA)
 
-        val pCashConv = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.cashConversion3y }
-        // Debt-funded share buybacks (NetDebt/EBIT > 2.5x) must NOT earn capital-discipline credit.
-        val pDilution = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { m ->
-            val dil = m.shareDilution3y ?: return@buildMetricPoolPrimitive null
-            val lev = m.netDebtToEbit
-            if (dil < 0.0 && lev != null && lev > LEVERED_BUYBACK_DEBT_LIMIT) 0.0 else dil
-        }
-        val pNetDebtEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.netDebtToEbit }
-        val pProfitConsist = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch) { it.profitConsistencyRatio }
-        val pEarnVol = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.earningsVolatility }
-        val pPayoutCoh = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch) { it.payoutCoherence }
+        val pCashConv = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_CASH_CONV)
+        val pDilution = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_DILUTION)
+        val pNetDebtEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_NET_DEBT_EBIT)
+        val pProfitConsist = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_PROFIT_CONSIST)
+        val pEarnVol = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EARN_VOL)
+        val pPayoutCoh = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PAYOUT_COH)
 
         val valArr = DoubleArray(n) { Double.NaN }
         val profArr = DoubleArray(n) { Double.NaN }
@@ -373,11 +421,14 @@ object CrossSectionalScorer {
                     label = "Valuation (25%)",
                     points = valPts,
                     maxPoints = PILLAR_WEIGHT,
-                    rationale = pillarRationale(valBoxed, when (ac) {
-                        AssetClass.NON_FINANCIAL -> "EV/EBIT, AdjFCF Yield e PEGY"
-                        AssetClass.FINANCIAL, AssetClass.REIT -> "P/VP ajustado ao ROE, P/L e DY"
-                        AssetClass.CYCLICAL -> "EV/EBIT e P/L normalizados pelo ciclo"
-                    }),
+                    rationale = cachedRationale(
+                        valPct,
+                        when (ac) {
+                            AssetClass.NON_FINANCIAL -> RAT_VAL_NF
+                            AssetClass.FINANCIAL, AssetClass.REIT -> RAT_VAL_FIN
+                            AssetClass.CYCLICAL -> RAT_VAL_CYC
+                        },
+                    ),
                 ),
             )
             comps.add(
@@ -389,10 +440,13 @@ object CrossSectionalScorer {
                     rationale = if (m.isCapitalNegativeCompounder) {
                         "Capital investido negativo com NOPAT positivo — percentil 95 (compounder)."
                     } else {
-                        pillarRationale(profBoxed, when (ac) {
-                            AssetClass.FINANCIAL, AssetClass.REIT -> "ROE TTM, ROE médio 3a e estabilidade 5a"
-                            else -> "ROIC TTM e ROIC médio 3 anos"
-                        })
+                        cachedRationale(
+                            profPct,
+                            when (ac) {
+                                AssetClass.FINANCIAL, AssetClass.REIT -> RAT_PROF_FIN
+                                else -> RAT_PROF_NF
+                            },
+                        )
                     },
                 ),
             )
@@ -402,7 +456,7 @@ object CrossSectionalScorer {
                     label = "Crescimento e Momentum (25%)",
                     points = growPts,
                     maxPoints = PILLAR_WEIGHT,
-                    rationale = pillarRationale(growBoxed, "Regressão log-EPS 5–7a, receita YoY e margem YoY"),
+                    rationale = cachedRationale(growPct, RAT_GROWTH),
                 ),
             )
             comps.add(
@@ -411,10 +465,13 @@ object CrossSectionalScorer {
                     label = "Qualidade e Solidez (25%)",
                     points = qualPts,
                     maxPoints = PILLAR_WEIGHT,
-                    rationale = pillarRationale(qualBoxed, when (ac) {
-                        AssetClass.FINANCIAL, AssetClass.REIT -> "Consistência de lucro, volatilidade e payout"
-                        else -> "FCF/Lucro 3a, diluição de ações e Dív.Líq/EBIT"
-                    }),
+                    rationale = cachedRationale(
+                        qualPct,
+                        when (ac) {
+                            AssetClass.FINANCIAL, AssetClass.REIT -> RAT_QUAL_FIN
+                            else -> RAT_QUAL_NF
+                        },
+                    ),
                 ),
             )
             if (finalScore != baseInt) {
@@ -523,9 +580,9 @@ object CrossSectionalScorer {
         }
     }
 
-    private fun pillarRationale(pct: Double?, metricsDesc: String): String =
-        if (pct == null) "Dados insuficientes para $metricsDesc."
-        else "Percentil ${pct.roundToInt()}% intra-setor/classe ($metricsDesc)."
+    private fun cachedRationale(pct: Double, descIdx: Int): String =
+        if (pct.isNaN()) INSUFFICIENT_RATIONALE[descIdx]
+        else RATIONALE_TABLES[descIdx][pct.roundToInt().coerceIn(0, 100)]
 
     private fun classifyCategory(
         r: EvaluatedRow,
@@ -596,13 +653,50 @@ object CrossSectionalScorer {
         val numSectors: Int,
     )
 
+    private fun extractMetricPrimitive(
+        m: FundamentalMetricsCalculator.ComputedMetrics,
+        metricId: Int,
+    ): Double {
+        val raw: Double? = when (metricId) {
+            M_EV_EBIT -> m.evToEbit
+            M_FCF_YIELD -> m.fcfYield
+            M_PEGY -> m.pegy
+            M_PB_ADJ_ROE -> m.pbAdjustedByRoe
+            M_PE -> m.pe
+            M_DY -> m.dividendYieldTtm
+            M_EV_NORM_EBIT -> m.evToNormalizedEbit
+            M_PE_NORM -> m.peNormalized
+            M_ROIC -> m.roic
+            M_ROIC_3Y -> m.roic3yAvg
+            M_ROE -> m.roe
+            M_ROE_3Y -> m.roe3yAvg
+            M_ROE_STD -> m.roe5yStdDev
+            M_GROWTH -> m.robustGrowth
+            M_REV_YOY -> m.revenueYoY
+            M_EARN_YOY -> m.earningsYoY
+            M_MARGIN_DELTA -> m.marginDeltaYoY
+            M_CASH_CONV -> m.cashConversion3y
+            M_DILUTION -> {
+                val dil = m.shareDilution3y ?: return Double.NaN
+                val lev = m.netDebtToEbit
+                if (dil < 0.0 && lev != null && lev > LEVERED_BUYBACK_DEBT_LIMIT) 0.0 else dil
+            }
+            M_NET_DEBT_EBIT -> m.netDebtToEbit
+            M_PROFIT_CONSIST -> m.profitConsistencyRatio
+            M_EARN_VOL -> m.earningsVolatility
+            M_PAYOUT_COH -> m.payoutCoherence
+            else -> null
+        }
+        return if (raw != null && raw.isFinite()) raw else Double.NaN
+    }
+
     private fun buildMetricPoolPrimitive(
         eligible: List<EvaluatedRow>,
         classIds: IntArray,
         sectorIds: IntArray,
         lowerIsBetter: Boolean,
         scratch: PoolScratch,
-        extractor: (FundamentalMetricsCalculator.ComputedMetrics) -> Double?,
+        metricId: Int,
     ): DoubleArray {
         val n = eligible.size
         val result = DoubleArray(n) { Double.NaN }
@@ -610,12 +704,10 @@ object CrossSectionalScorer {
         val allSortedBuf = scratch.allSortedBuf
         var validCount = 0
         for (i in 0 until n) {
-            val v = extractor(eligible[i].metrics)
-            if (v != null && v.isFinite()) {
-                rawBuf[i] = v
+            val v = extractMetricPrimitive(eligible[i].metrics, metricId)
+            rawBuf[i] = v
+            if (!v.isNaN()) {
                 allSortedBuf[validCount++] = v
-            } else {
-                rawBuf[i] = Double.NaN
             }
         }
         if (validCount == 0) return result

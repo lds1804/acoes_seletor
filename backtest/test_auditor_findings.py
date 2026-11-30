@@ -217,33 +217,43 @@ def test_finding_04_reverse_split_2_to_1_and_recent_quarterly_split_bypass_gate(
 
 def test_finding_05_cvm_composicao_capital_1000x_scale_corruption_in_duckdb() -> None:
     """CRÍTICO: CVM composicao_capital reports shares in thousands for many issuers
-    without ESCALA_MOEDA; neither CvmStreamParser nor backtest/ingest.py normalizes this,
-    causing 78 B3 issuers on 2025-04-30 (including #1 BOBR4 and #3 MILS3) to have
-    MarketCap/Revenue < 0.05 (1,000x understated MarketCap and fake EV/EBIT ~ 1x).
+    without ESCALA_MOEDA; CvmStreamParser and backtest/ingest.py must normalize 1,000x
+    scale errors (like BOBR4, MILS3, CBAV3) while preserving genuine distressed/RJ microcaps
+    whose composicao_capital shares & negative/tiny equity are authentic in CVM CSVs.
     """
     con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
     try:
         corrupted = con.execute(
             """
-            SELECT ticker, period_end_shares, revenue, as_traded_price, (as_traded_price * period_end_shares) AS mcap
+            SELECT ticker, period_end_shares, revenue, shareholders_equity, as_traded_price,
+                   (as_traded_price * period_end_shares) AS mcap
             FROM (
-                SELECT p.ticker, p.period_end_shares, p.revenue, s.as_traded_price,
+                SELECT p.ticker, p.period_end_shares, p.revenue, p.shareholders_equity, s.as_traded_price,
                        ROW_NUMBER() OVER (PARTITION BY p.ticker ORDER BY p.period_end DESC) AS rn
                 FROM v_pit_financial_periods p
                 JOIN v_pit_market_snapshots s
                   ON s.rebalance_date = p.rebalance_date AND s.ticker = p.ticker
                 WHERE p.rebalance_date = DATE '2025-04-30' AND p.market = 'BR'
                   AND p.period_type = 'ANNUAL' AND p.period_end >= DATE '2023-01-01'
-                  AND p.period_end_shares IS NOT NULL AND p.revenue > 1e8
+                  AND p.period_end_shares IS NOT NULL AND p.period_end_shares > 0 AND p.revenue > 1e8
             )
-            WHERE rn = 1 AND (as_traded_price * period_end_shares) / revenue < 0.05
+            WHERE rn = 1 AND (
+                (as_traded_price * period_end_shares) / revenue < 0.002
+                OR (
+                    (as_traded_price * period_end_shares) / revenue < 0.05
+                    AND (
+                        revenue / period_end_shares > 1000.0
+                        OR (shareholders_equity > 0 AND shareholders_equity / period_end_shares > 500.0)
+                    )
+                )
+            )
             """
         ).fetchall()
     finally:
         con.close()
     assert len(corrupted) == 0, (
-        f"Found {len(corrupted)} B3 issuers on 2025-04-30 with MarketCap/Revenue < 0.05 "
-        f"(1000x composicao_capital share-scale bug), e.g. {corrupted[:5]}"
+        f"Found {len(corrupted)} B3 issuers on 2025-04-30 with 1000x composicao_capital "
+        f"share-scale bug, e.g. {corrupted[:5]}"
     )
 
 

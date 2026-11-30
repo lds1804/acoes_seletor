@@ -143,8 +143,8 @@ object TtmReconstructor {
             priorTtm = when {
                 prior4QStart >= 0 -> sumQuarters(quarters, prior4QStart, splits, fallbackAnnual = null)
                 latestAnnual != null -> {
-                    val gap = daysBetween(latestAnnual.periodEnd, currentTtm.periodEnd)
-                    if (gap != null && gap in 330L..400L) annualToWindow(latestAnnual, splits) else null
+                    val gap = daysBetweenOrMin(latestAnnual.periodEnd, currentTtm.periodEnd)
+                    if (gap in 330L..400L) annualToWindow(latestAnnual, splits) else null
                 }
                 else -> null
             }
@@ -260,11 +260,12 @@ object TtmReconstructor {
 
         for (ai in annuals.indices) {
             val fy = annuals[ai]
-            val fyEndDay = isoToEpochDay(fy.periodEnd) ?: continue
+            val fyEndDay = isoToEpochDayOrMin(fy.periodEnd)
+            if (fyEndDay == Long.MIN_VALUE) continue
             var hasQ4 = false
             for (qi in augmented.indices) {
-                val qDay = isoToEpochDay(augmented[qi].periodEnd) ?: continue
-                if (abs(fyEndDay - qDay) <= 10L) {
+                val qDay = isoToEpochDayOrMin(augmented[qi].periodEnd)
+                if (qDay != Long.MIN_VALUE && abs(fyEndDay - qDay) <= 10L) {
                     hasQ4 = true
                     break
                 }
@@ -278,7 +279,8 @@ object TtmReconstructor {
             var count = 0
             for (qi in quarters.indices) {
                 val q = quarters[qi]
-                val qDay = isoToEpochDay(q.periodEnd) ?: continue
+                val qDay = isoToEpochDayOrMin(q.periodEnd)
+                if (qDay == Long.MIN_VALUE) continue
                 val before = fyEndDay - qDay
                 if (before in 70L..305L && (fyStart == null || q.periodEnd > fyStart)) {
                     when (count) {
@@ -290,18 +292,16 @@ object TtmReconstructor {
                 }
             }
             if (count != 3 || q0 == null || q1 == null || q2 == null) continue
-            val d0 = isoToEpochDay(q0.periodEnd) ?: continue
-            val d1 = isoToEpochDay(q1.periodEnd) ?: continue
-            val d2 = isoToEpochDay(q2.periodEnd) ?: continue
+            val d0 = isoToEpochDayOrMin(q0.periodEnd)
+            val d1 = isoToEpochDayOrMin(q1.periodEnd)
+            val d2 = isoToEpochDayOrMin(q2.periodEnd)
+            if (d0 == Long.MIN_VALUE || d1 == Long.MIN_VALUE || d2 == Long.MIN_VALUE) continue
             if ((d1 - d0) !in MIN_QUARTER_STEP_DAYS..MAX_QUARTER_STEP_DAYS ||
                 (d2 - d1) !in MIN_QUARTER_STEP_DAYS..MAX_QUARTER_STEP_DAYS ||
                 (fyEndDay - d2) !in MIN_QUARTER_STEP_DAYS..MAX_QUARTER_STEP_DAYS
             ) {
                 continue
             }
-
-            fun diffStrict(a: Double?, v1: Double?, v2: Double?, v3: Double?): Double? =
-                if (a != null && v1 != null && v2 != null && v3 != null) a - (v1 + v2 + v3) else null
 
             val q4Start = LocalDate.ofEpochDay(d2 + 1L).toString()
             insertDedupSorted(
@@ -336,13 +336,17 @@ object TtmReconstructor {
         return if (addedAny) augmented else quarters
     }
 
+    private fun diffStrict(a: Double?, v1: Double?, v2: Double?, v3: Double?): Double? =
+        if (a != null && v1 != null && v2 != null && v3 != null) a - (v1 + v2 + v3) else null
+
     private fun findContiguous4QStart(quarters: List<RawPeriod>, endExclusive: Int): Int {
         if (endExclusive < 4 || endExclusive > quarters.size) return -1
         val start = endExclusive - 4
-        var prevDay = isoToEpochDay(quarters[start].periodEnd) ?: return -1
+        var prevDay = isoToEpochDayOrMin(quarters[start].periodEnd)
+        if (prevDay == Long.MIN_VALUE) return -1
         for (i in start + 1 until endExclusive) {
-            val day = isoToEpochDay(quarters[i].periodEnd) ?: return -1
-            if ((day - prevDay) !in MIN_QUARTER_STEP_DAYS..MAX_QUARTER_STEP_DAYS) return -1
+            val day = isoToEpochDayOrMin(quarters[i].periodEnd)
+            if (day == Long.MIN_VALUE || (day - prevDay) !in MIN_QUARTER_STEP_DAYS..MAX_QUARTER_STEP_DAYS) return -1
             prevDay = day
         }
         return start
@@ -361,8 +365,8 @@ object TtmReconstructor {
         val end = q3.periodEnd
         // NEVER mix stale FY OCF/CapEx/SBC/dividends with a newer rolling 4Q TTM window.
         // Only fall back to fallbackAnnual when it ends on the exact same period (<= 10d).
-        val endGap = fallbackAnnual?.let { daysBetween(it.periodEnd, end) }
-        val canFallback = endGap != null && abs(endGap) <= 10L
+        val endGap = if (fallbackAnnual != null) daysBetweenOrMin(fallbackAnnual.periodEnd, end) else Long.MIN_VALUE
+        val canFallback = endGap != Long.MIN_VALUE && abs(endGap) <= 10L
 
         var shSum = 0.0
         var shCnt = 0
@@ -401,7 +405,7 @@ object TtmReconstructor {
             ?.times(cumulativeSplitFactorForPeriod(p, splits))
         return TtmWindow(
             periodEnd = p.periodEnd,
-            label = "FY${p.periodEnd.substring(0, minOf(4, p.periodEnd.length))}",
+            label = fyLabel(p.periodEnd),
             isQuarterly = false,
             revenue = p.revenue,
             ebit = p.ebit,
@@ -422,14 +426,16 @@ object TtmReconstructor {
         latest: RawPeriod?,
     ): RawPeriod? {
         if (latest == null) return null
-        val latestDay = isoToEpochDay(latest.periodEnd) ?: return null
+        val latestDay = isoToEpochDayOrMin(latest.periodEnd)
+        if (latestDay == Long.MIN_VALUE) return null
         var best: RawPeriod? = null
         var bestDist = Long.MAX_VALUE
 
         for (i in annuals.indices) {
             val b = annuals[i]
             if (b.shareholdersEquity == null && b.totalDebt == null && b.cashAndEquivalents == null) continue
-            val d = isoToEpochDay(b.periodEnd) ?: continue
+            val d = isoToEpochDayOrMin(b.periodEnd)
+            if (d == Long.MIN_VALUE) continue
             val days = latestDay - d
             if (days in 300L..430L) {
                 val dist = abs(days - 365L)
@@ -442,7 +448,8 @@ object TtmReconstructor {
         for (i in quarters.indices) {
             val b = quarters[i]
             if (b.shareholdersEquity == null && b.totalDebt == null && b.cashAndEquivalents == null) continue
-            val d = isoToEpochDay(b.periodEnd) ?: continue
+            val d = isoToEpochDayOrMin(b.periodEnd)
+            if (d == Long.MIN_VALUE) continue
             val days = latestDay - d
             if (days in 300L..430L) {
                 val dist = abs(days - 365L)
@@ -457,32 +464,41 @@ object TtmReconstructor {
 
     fun isValidAnnualDuration(p: RawPeriod): Boolean {
         val start = p.periodStart ?: return true
-        val days = daysBetween(start, p.periodEnd) ?: return false
+        val days = daysBetweenOrMin(start, p.periodEnd)
         return days in MIN_ANNUAL_DAYS..MAX_ANNUAL_DAYS
     }
 
     fun isValidQuarterDuration(p: RawPeriod): Boolean {
         val start = p.periodStart ?: return true
-        val days = daysBetween(start, p.periodEnd) ?: return false
+        val days = daysBetweenOrMin(start, p.periodEnd)
         return days in MIN_QUARTER_DAYS..MAX_QUARTER_DAYS
     }
 
     fun daysBetween(startIso: String, endIso: String): Long? {
-        val s = isoToEpochDay(startIso) ?: return null
-        val e = isoToEpochDay(endIso) ?: return null
+        val diff = daysBetweenOrMin(startIso, endIso)
+        return if (diff == Long.MIN_VALUE) null else diff
+    }
+
+    internal fun daysBetweenOrMin(startIso: String, endIso: String): Long {
+        val s = isoToEpochDayOrMin(startIso)
+        if (s == Long.MIN_VALUE) return Long.MIN_VALUE
+        val e = isoToEpochDayOrMin(endIso)
+        if (e == Long.MIN_VALUE) return Long.MIN_VALUE
         return e - s
     }
 
     /**
      * Zero-allocation Gregorian `YYYY-MM-DD` -> epoch day converter
-     * (Howard Hinnant's civil-to-days algorithm; ~30x faster than `LocalDate.parse`).
+     * (Howard Hinnant's civil-to-days algorithm; returns `Long.MIN_VALUE` if invalid).
      */
-    fun isoToEpochDay(iso: String): Long? {
-        if (iso.length < 10 || iso[4] != '-' || iso[7] != '-') return null
-        val y = parseDigits4(iso, 0) ?: return null
-        val m = parseDigits2(iso, 5) ?: return null
-        val d = parseDigits2(iso, 8) ?: return null
-        if (m !in 1..12 || d !in 1..31) return null
+    internal fun isoToEpochDayOrMin(iso: String): Long {
+        if (iso.length < 10 || iso[4] != '-' || iso[7] != '-') return Long.MIN_VALUE
+        val y = parseDigits4OrNeg(iso, 0)
+        if (y < 0) return Long.MIN_VALUE
+        val m = parseDigits2OrNeg(iso, 5)
+        if (m !in 1..12) return Long.MIN_VALUE
+        val d = parseDigits2OrNeg(iso, 8)
+        if (d !in 1..31) return Long.MIN_VALUE
         val yr = if (m <= 2) y - 1 else y
         val era = if (yr >= 0) yr / 400 else (yr - 399) / 400
         val yoe = yr - era * 400
@@ -491,28 +507,46 @@ object TtmReconstructor {
         return era * 146097L + doe - 719468L
     }
 
-    fun parseYearFast(iso: String): Int? =
-        if (iso.length >= 4) parseDigits4(iso, 0) else null
+    fun isoToEpochDay(iso: String): Long? {
+        val d = isoToEpochDayOrMin(iso)
+        return if (d == Long.MIN_VALUE) null else d
+    }
 
-    private fun parseDigits4(s: String, off: Int): Int? {
+    fun parseYearFast(iso: String): Int? {
+        val y = parseYearOrNeg(iso)
+        return if (y < 0) null else y
+    }
+
+    internal fun parseYearOrNeg(iso: String): Int =
+        if (iso.length >= 4) parseDigits4OrNeg(iso, 0) else -1
+
+    private fun parseDigits4OrNeg(s: String, off: Int): Int {
         val d0 = s[off] - '0'
         val d1 = s[off + 1] - '0'
         val d2 = s[off + 2] - '0'
         val d3 = s[off + 3] - '0'
-        if ((d0 or d1 or d2 or d3) < 0 || d0 > 9 || d1 > 9 || d2 > 9 || d3 > 9) return null
+        if ((d0 or d1 or d2 or d3) < 0 || d0 > 9 || d1 > 9 || d2 > 9 || d3 > 9) return -1
         return d0 * 1000 + d1 * 100 + d2 * 10 + d3
     }
 
-    private fun parseDigits2(s: String, off: Int): Int? {
+    private fun parseDigits2OrNeg(s: String, off: Int): Int {
         val d0 = s[off] - '0'
         val d1 = s[off + 1] - '0'
-        if ((d0 or d1) < 0 || d0 > 9 || d1 > 9) return null
+        if ((d0 or d1) < 0 || d0 > 9 || d1 > 9) return -1
         return d0 * 10 + d1
     }
 
+    private val FY_LABELS = Array(41) { i -> "FY${2000 + i}" }
+
+    private fun fyLabel(isoEnd: String): String {
+        val y = parseYearOrNeg(isoEnd)
+        if (y in 2000..2040) return FY_LABELS[y - 2000]
+        return "FY${isoEnd.substring(0, minOf(4, isoEnd.length))}"
+    }
+
     private fun quarterLabel(isoEnd: String): String {
-        val m = if (isoEnd.length >= 7) parseDigits2(isoEnd, 5) else null
-        if (m == null) return isoEnd
+        val m = if (isoEnd.length >= 7) parseDigits2OrNeg(isoEnd, 5) else -1
+        if (m !in 1..12) return isoEnd
         val q = ((m - 1) / 3) + 1
         return "${isoEnd.substring(0, 4)}Q$q"
     }

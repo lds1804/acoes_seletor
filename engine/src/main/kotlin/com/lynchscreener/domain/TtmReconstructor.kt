@@ -433,7 +433,7 @@ object TtmReconstructor {
      * Zero-allocation Gregorian `YYYY-MM-DD` -> epoch day converter
      * (Howard Hinnant's civil-to-days algorithm; ~30x faster than `LocalDate.parse`).
      */
-    internal fun isoToEpochDay(iso: String): Long? {
+    fun isoToEpochDay(iso: String): Long? {
         if (iso.length < 10 || iso[4] != '-' || iso[7] != '-') return null
         val y = parseDigits4(iso, 0) ?: return null
         val m = parseDigits2(iso, 5) ?: return null
@@ -447,7 +447,7 @@ object TtmReconstructor {
         return era * 146097L + doe - 719468L
     }
 
-    internal fun parseYearFast(iso: String): Int? =
+    fun parseYearFast(iso: String): Int? =
         if (iso.length >= 4) parseDigits4(iso, 0) else null
 
     private fun parseDigits4(s: String, off: Int): Int? {

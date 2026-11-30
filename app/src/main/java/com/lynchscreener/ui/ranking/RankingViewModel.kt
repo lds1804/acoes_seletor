@@ -124,7 +124,7 @@ class RankingViewModel(
             filtered = filtered.filter { val p = it.company.pegy; p != null && p > 0.0 && p < 1.0 }
         }
         if (f.hideNegativePe) {
-            filtered = filtered.filter { it.company.pe == null || it.company.pe > 0.0 }
+            filtered = filtered.filter { val peVal = it.company.pe; peVal == null || peVal > 0.0 }
         }
         if (f.category != null) {
             filtered = filtered.filter { it.company.lynchCategory == f.category.label }

@@ -165,12 +165,14 @@ class PortfolioViewModel(
             if (company == null) return emptyList()
             val alerts = mutableListOf<String>()
             val peTrigger = pos.exitPlTrigger
-            if (peTrigger != null && company.pe != null && company.pe > peTrigger) {
-                alerts += "P/L ${Formatters.ratio(company.pe)} acima do gatilho (${Formatters.ratio(peTrigger)})"
+            val compPe = company.pe
+            if (peTrigger != null && compPe != null && compPe > peTrigger) {
+                alerts += "P/L ${Formatters.ratio(compPe)} acima do gatilho (${Formatters.ratio(peTrigger)})"
             }
             val pbTrigger = pos.exitPvpTrigger
-            if (pbTrigger != null && company.pb != null && company.pb > pbTrigger) {
-                alerts += "P/VP ${Formatters.ratio(company.pb)} acima do gatilho (${Formatters.ratio(pbTrigger)})"
+            val compPb = company.pb
+            if (pbTrigger != null && compPb != null && compPb > pbTrigger) {
+                alerts += "P/VP ${Formatters.ratio(compPb)} acima do gatilho (${Formatters.ratio(pbTrigger)})"
             }
             if (company.lynchCategory == LynchCategory.VALUE_TRAP.label) {
                 alerts += "Rebaixada para Value Trap pelo motor Lynch"

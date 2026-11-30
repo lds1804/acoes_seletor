@@ -214,10 +214,11 @@ fun StockRankCard(
                 modifier = Modifier.weight(1f).padding(start = 6.dp),
             )
             MetricDivider(colors.borderSubtle)
+            val cc = c.cashConversion
             IndicatorValue(
-                label = if (c.cashConversion != null && !isFin) "FCF/L" else "P/VP",
-                value = if (c.cashConversion != null && !isFin) Formatters.percent(c.cashConversion) else Formatters.ratio(c.pb),
-                valueColor = if (c.cashConversion != null && !isFin && c.cashConversion < 0.60) colors.scoreNeutral else Color.Unspecified,
+                label = if (cc != null && !isFin) "FCF/L" else "P/VP",
+                value = if (cc != null && !isFin) Formatters.percent(cc) else Formatters.ratio(c.pb),
+                valueColor = if (cc != null && !isFin && cc < 0.60) colors.scoreNeutral else Color.Unspecified,
                 modifier = Modifier.weight(1f).padding(start = 6.dp),
             )
             MetricDivider(colors.borderSubtle)

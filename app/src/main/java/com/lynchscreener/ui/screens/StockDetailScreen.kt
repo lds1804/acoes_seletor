@@ -537,17 +537,19 @@ private fun FundamentalsGrid(company: RankedCompany, market: Market) {
     }
 
     SectionCard("Fundamentos") {
+        val cc = company.cashConversion
+        val pegyVal = company.pegy
         val items = listOf(
             Triple("Valor de mercado", Formatters.compact(company.marketCap, market), null),
             Triple("Patrimônio líquido", Formatters.compact(company.equity, market), null),
             Triple("ROIC", Formatters.percent(company.roic), if ((company.roic ?: 0.0) >= 0.15) colors.positive else null),
             Triple(
                 "FCF / Lucro",
-                Formatters.percent(company.cashConversion),
+                Formatters.percent(cc),
                 when {
-                    company.cashConversion == null -> null
-                    company.cashConversion >= 0.80 -> colors.positive
-                    company.cashConversion < 0.60 -> colors.negative
+                    cc == null -> null
+                    cc >= 0.80 -> colors.positive
+                    cc < 0.60 -> colors.negative
                     else -> null
                 },
             ),
@@ -562,8 +564,8 @@ private fun FundamentalsGrid(company: RankedCompany, market: Market) {
             ),
             Triple(
                 "PEGY",
-                Formatters.ratio(company.pegy),
-                if (company.pegy != null && company.pegy < 1.0) colors.positive else null,
+                Formatters.ratio(pegyVal),
+                if (pegyVal != null && pegyVal < 1.0) colors.positive else null,
             ),
             Triple("Qualidade de dados", company.parsedQualityStatus.label, when (company.parsedQualityStatus) {
                 com.lynchscreener.domain.model.QualityStatus.VALID -> colors.positive

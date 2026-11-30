@@ -360,3 +360,167 @@ def test_finding_08_backtest_pit_db_lacks_restatement_history_and_b3_pre2020_sha
         con.close()
     assert b3_2019_sh >= 50, f"B3 2019-04-30 has only {b3_2019_sh} issuers with shares (Diagnostic window starved!)"
     assert multi_ver > 0, f"raw_financial_periods has {multi_ver} multi-version restatement keys (no as-reported vs restated history!)"
+
+
+# =============================================================================
+# Hostile Audit Round 2 — Independent Verification Findings
+# =============================================================================
+
+
+def test_audit2_01_cvm_zero_controllers_ni_overwrites_real_consolidated_profit() -> None:
+    """CRÍTICO: When CVM DFP reports a zero placeholder in 3.11.01 (controllers)
+    alongside a real consolidated net income in 3.11 (e.g., SBSP3 FY2024 with
+    R$ 15.5B EBIT and R$ 13.6B pretax), resolved_ni() / CvmStreamParser overwrites
+    net_income with 0.0, corrupting 20+ B3 issuers and capping SBSP3 at score 35.
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        corrupted = con.execute(
+            """
+            SELECT ticker, revenue, pretax_income, net_income
+            FROM v_pit_financial_periods
+            WHERE rebalance_date = DATE '2025-04-30' AND market = 'BR'
+              AND period_type = 'ANNUAL' AND period_end >= DATE '2024-01-01'
+              AND net_income = 0.0 AND ABS(COALESCE(pretax_income, 0.0)) > 1e8
+            ORDER BY revenue DESC NULLS LAST
+            """
+        ).fetchall()
+    finally:
+        con.close()
+    assert len(corrupted) == 0, (
+        f"Found {len(corrupted)} B3 FY2024 issuers with net_income == 0.0 despite |pretax_income| > R$ 100M "
+        f"(3.11.01=0.0 overwriting 3.11!), e.g. {corrupted[:5]}"
+    )
+
+
+def test_audit2_02_ancient_share_jump_falsely_quarantines_clean_blue_chip_itub4() -> None:
+    """CRÍTICO: FundamentalMetricsCalculator scans maxConsecutiveShareJump across
+    ALL historical periods (even 6-10 years old), falsely quarantining ITUB4
+    (5 consecutive clean years 2020-2024 at ~9.76B shares) and doubling B3/US
+    share-jump quarantines (BR: 109->218, US: 59->123).
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        from simulator import load_pit_inputs_from_duckdb
+
+        grouped = load_pit_inputs_from_duckdb(con, rebalance_dates=["2025-04-30"], markets=("BR",))
+    finally:
+        con.close()
+
+    itub_in = [c for c in grouped[("BR", "2025-04-30")] if c["ticker"] == "ITUB4"]
+    assert itub_in, "ITUB4 missing from 2025-04-30 BR universe"
+    res, _ = run_engine_batch(
+        [{"id": "itub", "asOfDate": "2025-04-30", "growthWindowYears": 7, "includeBaseline": False, "companies": itub_in}],
+        jar_path=DEFAULT_JAR_PATH,
+    )
+    itub = res["itub"]["companies"][0]
+    assert itub["qualityStatus"] != "QUARANTINED", (
+        f"ITUB4 falsely QUARANTINED (flags={itub['qualityFlags']}) due to a 2019 pre-window EPS share glitch "
+        f"despite 5 consecutive clean annuals (2020-2024)!"
+    )
+
+
+def test_audit2_03_sec_missing_ebit_fallback_zeros_profitability_for_22pct_sp500() -> None:
+    """CRÍTICO: SecEdgarStreamParser only checks a single EBIT tag (OperatingIncomeLoss)
+    with no fallback, and CrossSectionalScorer assigns 0/25 pts (with status=VALID!)
+    when profitabilityPercentile is null — zeroing Profitability for 76/349 (21.8%)
+    eligible S&P 500 companies (including PFE, CVX, BMY, ADP, EMR, ETN).
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        from simulator import load_pit_inputs_from_duckdb
+
+        grouped = load_pit_inputs_from_duckdb(con, rebalance_dates=["2025-04-30"], markets=("US",))
+    finally:
+        con.close()
+
+    res, _ = run_engine_batch(
+        [{"id": "us", "asOfDate": "2025-04-30", "growthWindowYears": 7, "includeBaseline": False, "companies": grouped[("US", "2025-04-30")]}],
+        jar_path=DEFAULT_JAR_PATH,
+    )
+    elig = [c for c in res["us"]["companies"] if c["qualityStatus"] != "QUARANTINED"]
+    null_prof = [c for c in elig if c["profitabilityPercentile"] is None]
+    null_rate = len(null_prof) / len(elig)
+    assert null_rate < 0.05, (
+        f"{len(null_prof)}/{len(elig)} ({100*null_rate:.1f}%) eligible S&P 500 companies have "
+        f"profitabilityPercentile=None (0/25 pts), e.g. {[c['ticker'] for c in null_prof[:10]]}"
+    )
+
+
+def test_audit2_04_cvm_capex_regex_misses_blue_chips_capping_wege3_and_petr4() -> None:
+    """ALTO: CVM DFC CapEx keyword matching misses 107/325 (32.9%) non-financial/cyclical
+    B3 FY2024 statements (including WEGE3, PETR4, RENT3, EQTL3) despite valid OCF,
+    falsely triggering MISSING_CASHFLOW_DATA and capping WEGE3 & PETR4 at score 60.
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        missing = con.execute(
+            """
+            SELECT p.ticker, p.operating_cash_flow, p.capex
+            FROM v_pit_financial_periods p
+            WHERE p.rebalance_date = DATE '2025-04-30' AND p.market = 'BR'
+              AND p.period_type = 'ANNUAL' AND p.period_end >= DATE '2024-01-01'
+              AND p.ticker IN ('WEGE3', 'PETR4', 'RENT3', 'EQTL3')
+              AND p.operating_cash_flow IS NOT NULL AND p.capex IS NULL
+            """
+        ).fetchall()
+    finally:
+        con.close()
+    assert len(missing) == 0, (
+        f"Blue chips with valid OCF are missing CapEx (falsely capped at 60): {[r[0] for r in missing]}"
+    )
+
+
+def test_audit2_05_reits_misclassified_as_non_financial_and_scored_on_ev_roic() -> None:
+    """ALTO: S&P 500 Real Estate / REITs (e.g. AMT, PLD, O, EQIX) are classified as
+    NON_FINANCIAL and scored on EV/EBIT & ROIC instead of a dedicated REIT/FFO regime
+    or exclusion of EV/ROIC, dragging Real Estate to 2nd-worst sector mean (39.7).
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        reits = con.execute(
+            """
+            SELECT ticker, sector, asset_class
+            FROM raw_companies
+            WHERE market = 'US' AND sector = 'Real Estate' AND asset_class = 'NON_FINANCIAL'
+            """
+        ).fetchall()
+    finally:
+        con.close()
+    assert len(reits) == 0, (
+        f"{len(reits)} S&P 500 Real Estate / REIT issuers are misclassified as NON_FINANCIAL "
+        f"(scored on EV/EBIT & ROIC): {[r[0] for r in reits[:8]]}"
+    )
+
+
+def test_audit2_06_br_and_us_quarterly_lack_restatement_history_in_pit_db() -> None:
+    """ALTO: raw_financial_periods has ZERO multi-version restatement history for
+    BR ANNUAL (0/5300), BR QUARTERLY (0/12820), and US QUARTERLY (0/22176), plus
+    136 BR annual rows with filing_date - period_end > 365 days (e.g. ITUB4 FY2011 filed 2020-03-18).
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        br_ann_multi = con.execute(
+            """
+            SELECT COUNT(*) FROM (
+                SELECT ticker, period_end FROM raw_financial_periods
+                WHERE market = 'BR' AND period_type = 'ANNUAL'
+                GROUP BY ticker, period_end HAVING COUNT(DISTINCT filing_date) > 1
+            )
+            """
+        ).fetchone()[0]
+        us_q_multi = con.execute(
+            """
+            SELECT COUNT(*) FROM (
+                SELECT ticker, period_end FROM raw_financial_periods
+                WHERE market = 'US' AND period_type = 'QUARTERLY'
+                GROUP BY ticker, period_end HAVING COUNT(DISTINCT filing_date) > 1
+            )
+            """
+        ).fetchone()[0]
+    finally:
+        con.close()
+    assert br_ann_multi > 0 and us_q_multi > 0, (
+        f"Missing restatement history in lynch_pit.duckdb: BR_ANNUAL multi-version={br_ann_multi}, "
+        f"US_QUARTERLY multi-version={us_q_multi} (both 0!)"
+    )

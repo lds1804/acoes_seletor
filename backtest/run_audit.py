@@ -56,7 +56,7 @@ def render_report(analysis: dict[str, Any]) -> str:
     lines.append("")
     lines.append("- **Motor executado:** Bytecode Kotlin de produção (`:engine` + `:engine-cli` JVM 8), **zero reimplementação de fórmulas em Python**.")
     lines.append("- **Disciplina Point-in-Time:** Todos os períodos contábeis filtrados exclusivamente por `filing_date <= rebalance_date` (`DT_RECEB` real da CVM e `filed` original da SEC EDGAR). Nenhum filtro por `period_end`. Preços históricos reconstruídos na base *as-traded* da data de corte (`close * prod(future_splits)`) e retornos calculados exclusivamente em *Total Return* (`adj_close`, incluindo dividendos e splits).")
-    lines.append("- **Protocolo anti-overfitting:** Janela **Diagnóstico (`2016–2020`)** separada da janela **Holdout Travado (`2021–2025`)**; parâmetros idênticos entre **B3** e **S&P 500**; filtro de investibilidade simétrico (liquidez financeira média 60d PIT `>= 1M/dia` na moeda local aplicado igualmente ao v6 e v7); *shrinkage* bayesiano (`w = 0,5` para percentil neutro 50) em métricas ausentes e teto `68` para dados contábeis incompletos (`MISSING_CASHFLOW_DATA`, `MISSING_DEBT_DATA` ou cobertura `< 70%`).")
+    lines.append("- **Protocolo anti-overfitting:** Janela **Diagnóstico (`2016–2020`)** separada da janela **Holdout Travado (`2021–2025`)**; parâmetros idênticos entre **B3** e **S&P 500**; filtro de investibilidade simétrico (liquidez financeira média 60d PIT `>= 1M/dia` na moeda local aplicado igualmente ao v6 e v7); *shrinkage* bayesiano (`w = 0,5` para percentil neutro 50) em métricas ausentes e teto `60` para dados contábeis incompletos (`MISSING_CASHFLOW_DATA`, `MISSING_DEBT_DATA` ou cobertura `< 70%`).")
     lines.append(
         f"- **Desempenho da simulação (10 anos, B3 + S&P 500 + Grid de Platô):** "
         f"**`{t['total_sec']:.2f} s`** total "
@@ -256,7 +256,8 @@ def render_report(analysis: dict[str, Any]) -> str:
     lines.append("> 3. **Quarentena (`DataQualityGate`) e Lacuna `composicao_capital` pré-2020 na CVM:** Observações colocadas em quarentena (`QUARANTINED`) foram rigorosamente excluídas dos percentis e de todas as carteiras simuladas do Candidato v7 "
                  f"(B3: `{analysis['markets']['BR']['quarantined_total_obs']}`/`{analysis['markets']['BR']['total_obs']}` obs; "
                  f"US: `{analysis['markets']['US']['quarantined_total_obs']}`/`{analysis['markets']['US']['total_obs']}` obs). "
-                 "Na B3, os ZIPs históricos da CVM anteriores a 2020 frequentemente não traziam o CSV `composicao_capital`, deixando `period_end_shares = null` e acionando corretamente a quarentena `MISSING_SHARES_OR_MARKET_CAP` em `2016–2019` (`n = 17` observações elegíveis no Top 20 B3 Diagnóstico vs. `n = 100` no Holdout `2021–2025`).")
+                 "Na B3, quando o CSV `composicao_capital` está ausente em ZIPs históricos da CVM anteriores a 2020, o parser recorre ao número de ações implícito da linha DRE `3.99` (Lucro por Ação); emissores sem ambos permanecem corretamente em quarentena `MISSING_SHARES_OR_MARKET_CAP` "
+                 f"(`n = {analysis['markets']['BR']['windows']['DIAGNOSTIC_2016_2020']['top20_v7']['blowup_n']}` obs auditáveis no Top 20 B3 Diagnóstico vs. `n = {analysis['markets']['BR']['windows']['HOLDOUT_2021_2025']['top20_v7']['blowup_n']}` no Holdout `2021–2025`).")
     lines.append("")
     lines.append("| Mercado | Data Corte | Emissores c/ Balanço <= T | Com Preço em T | **Sem Preço em T (Viés)** | Com Retorno 12m | **Sumiram em T→T+12m** | Auditáveis via Balanço T+1 |")
     lines.append("|---|---|---:|---:|---:|---:|---:|---:|")

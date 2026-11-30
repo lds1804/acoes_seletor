@@ -88,10 +88,18 @@ CYCLICAL_KEYWORDS = [
 ]
 
 
+REIT_KEYWORDS = [
+    "real estate", "reit", "exploração de imóveis", "exploracao de imoveis",
+    "shopping", "imobiliári", "imobiliari",
+]
+
+
 def classify_asset_class(sector: str | None, industry: str | None = None) -> str:
     s = (sector or "").lower()
     ind = (industry or "").lower()
     if s or ind:
+        if any(k in s or k in ind for k in REIT_KEYWORDS):
+            return "REIT"
         if not any(k in ind or k in s for k in FINANCIAL_EXCLUDED_KEYWORDS):
             if any(k in s or k in ind for k in BANK_KEYWORDS) or any(k in s or k in ind for k in INSURER_KEYWORDS):
                 return "FINANCIAL"
@@ -229,12 +237,28 @@ CONTROLLERS_EQUITY_DESCRIPTIONS = {
 }
 
 
-def _cvm_is_capex(desc: str) -> bool:
-    if any(w in desc for w in ("venda", "alienação", "alienacao", "recebimento")):
+BARE_CAPEX_DESCRIPTIONS = {
+    "imobilizado",
+    "intangível",
+    "intangivel",
+    "ativo imobilizado",
+    "ativo intangível",
+    "ativo intangivel",
+    "imobilizado e intangível",
+    "imobilizado e intangivel",
+}
+
+
+def _cvm_is_capex(desc: str, val: float = -1.0) -> bool:
+    if any(w in desc for w in ("venda", "alienação", "alienacao", "recebimento", "resgate", "baixa")):
         return False
-    is_acq = any(w in desc for w in ("aquisição", "aquisicao", "compra", "adiç", "adic", "investimento em", "capex"))
-    is_fix = any(w in desc for w in ("imobilizado", "intangível", "intangivel"))
-    return is_acq and is_fix
+    is_fix = any(w in desc for w in ("imobilizado", "intangível", "intangivel", "ativo fixo", "propriedade", "direito de uso", "capex"))
+    if not is_fix:
+        return False
+    is_acq = any(w in desc for w in ("aquisiç", "aquisic", "compra", "adiç", "adic", "investiment", "capex", "aplicaç", "aplicac", "pagamento", "desembolso"))
+    if is_acq:
+        return True
+    return val < 0 and desc.strip() in BARE_CAPEX_DESCRIPTIONS
 
 
 def _cvm_is_dividend(desc: str) -> bool:
@@ -272,18 +296,27 @@ def _normalize_cvm_shares(
     equity: float | None,
     net_income: float | None,
     dre_eps: float | None,
+    is_itr: bool = False,
 ) -> float | None:
+    eps_anchor = None
+    if net_income is not None and dre_eps is not None and dre_eps != 0.0 and (net_income * dre_eps) > 0:
+        cand = abs(net_income / dre_eps)
+        if math.isfinite(cand) and cand > 0:
+            eps_anchor = cand
     if raw_cap_shares is not None and raw_cap_shares > 0:
+        if eps_anchor is not None:
+            ratio = eps_anchor / raw_cap_shares
+            if 500.0 <= ratio <= 2000.0:
+                return raw_cap_shares * 1000.0
+            if 0.5 <= ratio <= 2.0:
+                return raw_cap_shares
         eq_ps = (equity / raw_cap_shares) if (equity is not None and equity > 0) else 0.0
-        rev_ps = (revenue / raw_cap_shares) if (revenue is not None and revenue > 0) else 0.0
+        ann_rev = (revenue * 4.0 if is_itr else revenue) if (revenue is not None and revenue > 0) else 0.0
+        rev_ps = (ann_rev / raw_cap_shares) if ann_rev > 0 else 0.0
         if eq_ps > 500.0 or rev_ps > 1000.0:
             return raw_cap_shares * 1000.0
         return raw_cap_shares
-    if net_income is not None and dre_eps is not None and dre_eps != 0.0 and (net_income * dre_eps) > 0:
-        derived = abs(net_income / dre_eps)
-        if math.isfinite(derived) and derived > 0:
-            return derived
-    return None
+    return eps_anchor
 
 
 @dataclass
@@ -356,7 +389,7 @@ class CvmAcc:
             and self.bottom_ni_code is not None
             and self.ctrl_ni_code.rsplit(".", 1)[0] == self.bottom_ni_code
         )
-        if is_child:
+        if is_child and (self.ctrl_ni != 0.0 or self.bottom_ni == 0.0):
             return self.ctrl_ni
         if self.ctrl_ni is not None and self.bottom_ni is None:
             return self.ctrl_ni
@@ -387,6 +420,63 @@ def _pick_canonical_b3_ticker(candidates: set[str]) -> str:
         pri = {"4": 0, "3": 1, "11": 2, "5": 3, "6": 4}.get(suf, 9)
         return (pri, t)
     return sorted(candidates, key=rank)[0]
+
+
+def _bulk_insert_periods(con, rows: list[tuple]) -> None:
+    if not rows:
+        return
+    import polars as pl
+    import tempfile
+    schema = {
+        "ticker": pl.Utf8,
+        "market": pl.Utf8,
+        "period_end": pl.Utf8,
+        "period_type": pl.Utf8,
+        "period_start": pl.Utf8,
+        "filing_date": pl.Utf8,
+        "filing_date_estimated": pl.Boolean,
+        "filing_version": pl.Utf8,
+        "accounting_basis": pl.Utf8,
+        "revenue": pl.Float64,
+        "ebit": pl.Float64,
+        "net_income": pl.Float64,
+        "operating_cash_flow": pl.Float64,
+        "capex": pl.Float64,
+        "stock_based_compensation": pl.Float64,
+        "total_debt": pl.Float64,
+        "cash_and_equivalents": pl.Float64,
+        "shareholders_equity": pl.Float64,
+        "minority_interest": pl.Float64,
+        "period_end_shares": pl.Float64,
+        "diluted_shares": pl.Float64,
+        "dividends_paid": pl.Float64,
+        "tax_expense": pl.Float64,
+        "pretax_income": pl.Float64,
+        "source": pl.Utf8,
+    }
+    with tempfile.TemporaryDirectory(prefix="lynch_per_") as td:
+        p = Path(td) / "per.parquet"
+        pl.DataFrame(rows, schema=schema, orient="row").write_parquet(p)
+        con.execute(
+            f"""
+            INSERT OR REPLACE INTO raw_financial_periods (
+                ticker, market, period_end, period_type, period_start,
+                filing_date, filing_date_estimated, filing_version, accounting_basis,
+                revenue, ebit, net_income, operating_cash_flow, capex,
+                stock_based_compensation, total_debt, cash_and_equivalents,
+                shareholders_equity, minority_interest, period_end_shares,
+                diluted_shares, dividends_paid, tax_expense, pretax_income, source
+            )
+            SELECT
+                ticker, market, CAST(period_end AS DATE), period_type, CAST(period_start AS DATE),
+                CAST(filing_date AS DATE), filing_date_estimated, filing_version, accounting_basis,
+                revenue, ebit, net_income, operating_cash_flow, capex,
+                stock_based_compensation, total_debt, cash_and_equivalents,
+                shareholders_equity, minority_interest, period_end_shares,
+                diluted_shares, dividends_paid, tax_expense, pretax_income, source
+            FROM read_parquet('{p.as_posix()}')
+            """
+        )
 
 
 def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
@@ -648,7 +738,8 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                             continue
                         if ko:
                             ordem = (row.get(ko) or "").strip().upper()
-                            if ordem not in ("ÚLTIMO", "ULTIMO"):
+                            allowed_ordens = ("ÚLTIMO", "ULTIMO") if is_itr else ("ÚLTIMO", "ULTIMO", "PENÚLTIMO", "PENULTIMO")
+                            if ordem not in allowed_ordens:
                                 continue
                         end = (row.get(kend) or "").strip()[:10]
                         if len(end) != 10:
@@ -752,7 +843,7 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                             if not is_fin:
                                 if code == "6.01":
                                     acc.ocf = val
-                                elif code.startswith("6.02.") and _cvm_is_capex(desc):
+                                elif code.startswith("6.02.") and _cvm_is_capex(desc, val):
                                     acc.capex_by_code[code] = val
                             if code.startswith("6.03.") and _cvm_is_dividend(desc):
                                 acc.div_by_code[code] = val
@@ -894,6 +985,7 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                         eq_v,
                         ni_v,
                         f.dre_eps,
+                        is_itr=True,
                     )
                     fdate = max(f.filing_date, b.filing_date if b else "") or end
                     est = f.filing_estimated and (b.filing_estimated if b else True)
@@ -916,17 +1008,7 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                     ))
         return rows
 
-    insert_sql = """
-        INSERT OR REPLACE INTO raw_financial_periods (
-            ticker, market, period_end, period_type, period_start,
-            filing_date, filing_date_estimated, filing_version, accounting_basis,
-            revenue, ebit, net_income, operating_cash_flow, capex,
-            stock_based_compensation, total_debt, cash_and_equivalents,
-            shareholders_equity, minority_interest, period_end_shares,
-            diluted_shares, dividends_paid, tax_expense, pretax_income, source
-        ) VALUES (?, ?, CAST(? AS DATE), ?, CAST(? AS DATE), CAST(? AS DATE), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """
-
+    con.execute("DELETE FROM raw_financial_periods WHERE market = 'BR'")
     total_dfp = 0
     for year in range(2011, 2026):
         zpath = download_cached(
@@ -939,7 +1021,7 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
             continue
         rows = parse_cvm_zip(zpath, is_itr=False)
         if rows:
-            con.executemany(insert_sql, rows)
+            _bulk_insert_periods(con, rows)
             total_dfp += len(rows)
         con.execute(
             "INSERT OR REPLACE INTO ingest_audit_log (source, item_key, status, rows_loaded, detail) VALUES (?, ?, ?, ?, ?)",
@@ -958,7 +1040,7 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
             continue
         rows = parse_cvm_zip(zpath, is_itr=True)
         if rows:
-            con.executemany(insert_sql, rows)
+            _bulk_insert_periods(con, rows)
             total_itr += len(rows)
         con.execute(
             "INSERT OR REPLACE INTO ingest_audit_log (source, item_key, status, rows_loaded, detail) VALUES (?, ?, ?, ?, ?)",
@@ -982,6 +1064,9 @@ REVENUE_TAGS = [
     "InterestIncomeExpenseNet",
 ]
 EBIT_TAGS = ["OperatingIncomeLoss"]
+INTEREST_EXPENSE_TAGS = ["InterestExpense", "InterestExpenseDebt", "InterestAndDebtExpense"]
+GROSS_PROFIT_TAGS = ["GrossProfit"]
+OPEX_TAGS = ["OperatingExpenses"]
 NET_INCOME_TAGS = [
     "NetIncomeLoss",
     "NetIncomeLossAvailableToCommonStockholdersBasic",
@@ -1018,7 +1103,8 @@ PRETAX_TAGS = [
 
 SHARE_TAGS = set(DILUTED_SHARES_TAGS + PERIOD_END_SHARES_TAGS)
 WANTED_SEC_TAGS = set(
-    REVENUE_TAGS + EBIT_TAGS + NET_INCOME_TAGS + OCF_TAGS + CAPEX_TAGS + SBC_TAGS
+    REVENUE_TAGS + EBIT_TAGS + INTEREST_EXPENSE_TAGS + GROSS_PROFIT_TAGS + OPEX_TAGS
+    + NET_INCOME_TAGS + OCF_TAGS + CAPEX_TAGS + SBC_TAGS
     + EQUITY_TAGS + MINORITY_TAGS + CASH_TAGS + DEBT_NONCURRENT_TAGS + DEBT_TOTAL_LT_TAGS
     + DEBT_CURRENT_TOTAL_TAGS + DEBT_LT_CURRENT_TAGS + DEBT_SHORT_TERM_TAGS
     + DILUTED_SHARES_TAGS + PERIOD_END_SHARES_TAGS + DIVIDENDS_PAID_TAGS
@@ -1123,7 +1209,7 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                 merged.setdefault(end, fp)
         return merged
 
-    def resolve_quarter_flow(tags: list[str]) -> dict[str, SecFact]:
+    def resolve_quarter_flow(tags: list[str], pick_latest: bool = False) -> dict[str, SecFact]:
         merged: dict[str, SecFact] = {}
         for tag in tags:
             isolated: dict[str, SecFact] = {}
@@ -1136,16 +1222,16 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     continue
                 if 68 <= d <= 112:
                     prev = isolated.get(f.end)
-                    if prev is None or f.filed < prev.filed:
+                    if prev is None or (f.filed > prev.filed if pick_latest else f.filed < prev.filed):
                         isolated[f.end] = f
                     ym = ytd_by_start.setdefault(f.start, {})
                     py = ym.get(f.end)
-                    if py is None or f.filed < py.filed:
+                    if py is None or (f.filed > py.filed if pick_latest else f.filed < py.filed):
                         ym[f.end] = f
                 elif 140 <= d <= 305:
                     ym = ytd_by_start.setdefault(f.start, {})
                     py = ym.get(f.end)
-                    if py is None or f.filed < py.filed:
+                    if py is None or (f.filed > py.filed if pick_latest else f.filed < py.filed):
                         ym[f.end] = f
             for _, end_map in ytd_by_start.items():
                 if len(end_map) < 2:
@@ -1215,11 +1301,23 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
 
     rows: list[tuple] = []
 
+    def _derive_ebit(rep: float | None, pretax: float | None, intr: float | None, gp: float | None, opex: float | None) -> float | None:
+        if rep is not None:
+            return rep
+        if pretax is not None and intr is not None:
+            return pretax + abs(intr)
+        if gp is not None and opex is not None:
+            return gp - abs(opex)
+        return pretax
+
     # Annuals: emit BOTH earliest as-reported filing AND latest restated filing (when distinct
     # filed date exists) so DuckDB preserves true multi-version PIT restatement history!
     for pick_latest in (False, True):
         ann_rev = resolve_flow(REVENUE_TAGS, True, pick_latest)
         ann_ebit = resolve_flow(EBIT_TAGS, True, pick_latest)
+        ann_int = resolve_flow(INTEREST_EXPENSE_TAGS, True, pick_latest)
+        ann_gp = resolve_flow(GROSS_PROFIT_TAGS, True, pick_latest)
+        ann_opex = resolve_flow(OPEX_TAGS, True, pick_latest)
         ann_ni = resolve_flow(NET_INCOME_TAGS, True, pick_latest)
         ann_ocf = resolve_flow(OCF_TAGS, True, pick_latest)
         ann_capex = resolve_flow(CAPEX_TAGS, True, pick_latest)
@@ -1238,11 +1336,18 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
             anchor = ann_ni.get(end) or ann_rev.get(end) or ann_eq.get(end)
             if not anchor:
                 continue
+            ebit_v = _derive_ebit(
+                ann_ebit[end].val if end in ann_ebit else None,
+                ann_pretax[end].val if end in ann_pretax else None,
+                ann_int[end].val if end in ann_int else None,
+                ann_gp[end].val if end in ann_gp else None,
+                ann_opex[end].val if end in ann_opex else None,
+            )
             rows.append((
                 ticker, "US", end, "ANNUAL", anchor.start,
                 anchor.filed, False, anchor.accn, "CON",
                 ann_rev[end].val if end in ann_rev else None,
-                ann_ebit[end].val if end in ann_ebit else None,
+                ebit_v,
                 ann_ni[end].val if end in ann_ni else None,
                 ann_ocf[end].val if end in ann_ocf else None,
                 ann_capex[end].val if end in ann_capex else None,
@@ -1259,47 +1364,58 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                 "SEC_10K",
             ))
 
-    # Quarters
-    q_rev = resolve_quarter_flow(REVENUE_TAGS)
-    q_ebit = resolve_quarter_flow(EBIT_TAGS)
-    q_ni = resolve_quarter_flow(NET_INCOME_TAGS)
-    q_ocf = resolve_quarter_flow(OCF_TAGS)
-    q_capex = resolve_quarter_flow(CAPEX_TAGS)
-    q_sbc = resolve_quarter_flow(SBC_TAGS)
-    q_div = resolve_quarter_flow(DIVIDENDS_PAID_TAGS)
-    q_tax = resolve_quarter_flow(TAX_TAGS)
-    q_pretax = resolve_quarter_flow(PRETAX_TAGS)
-    q_dil = resolve_quarter_flow(DILUTED_SHARES_TAGS)
-    q_eq = resolve_instant(EQUITY_TAGS, False)
-    q_min = resolve_instant(MINORITY_TAGS, False)
-    q_cash = resolve_instant(CASH_TAGS, False)
-    q_sh_end = resolve_instant(PERIOD_END_SHARES_TAGS, False)
-    q_debt = resolve_debt(False)
+    # Quarters: emit BOTH earliest as-reported AND latest restated versions
+    for pick_latest in (False, True):
+        q_rev = resolve_quarter_flow(REVENUE_TAGS, pick_latest)
+        q_ebit = resolve_quarter_flow(EBIT_TAGS, pick_latest)
+        q_int = resolve_quarter_flow(INTEREST_EXPENSE_TAGS, pick_latest)
+        q_gp = resolve_quarter_flow(GROSS_PROFIT_TAGS, pick_latest)
+        q_opex = resolve_quarter_flow(OPEX_TAGS, pick_latest)
+        q_ni = resolve_quarter_flow(NET_INCOME_TAGS, pick_latest)
+        q_ocf = resolve_quarter_flow(OCF_TAGS, pick_latest)
+        q_capex = resolve_quarter_flow(CAPEX_TAGS, pick_latest)
+        q_sbc = resolve_quarter_flow(SBC_TAGS, pick_latest)
+        q_div = resolve_quarter_flow(DIVIDENDS_PAID_TAGS, pick_latest)
+        q_tax = resolve_quarter_flow(TAX_TAGS, pick_latest)
+        q_pretax = resolve_quarter_flow(PRETAX_TAGS, pick_latest)
+        q_dil = resolve_quarter_flow(DILUTED_SHARES_TAGS, pick_latest)
+        q_eq = resolve_instant(EQUITY_TAGS, False, pick_latest)
+        q_min = resolve_instant(MINORITY_TAGS, False, pick_latest)
+        q_cash = resolve_instant(CASH_TAGS, False, pick_latest)
+        q_sh_end = resolve_instant(PERIOD_END_SHARES_TAGS, False, pick_latest)
+        q_debt = resolve_debt(False, pick_latest)
 
-    for end in sorted(set(q_ni) | set(q_rev)):
-        anchor = q_ni.get(end) or q_rev.get(end)
-        if not anchor:
-            continue
-        rows.append((
-            ticker, "US", end, "QUARTERLY", anchor.start,
-            anchor.filed, False, anchor.accn, "CON",
-            q_rev[end].val if end in q_rev else None,
-            q_ebit[end].val if end in q_ebit else None,
-            q_ni[end].val if end in q_ni else None,
-            q_ocf[end].val if end in q_ocf else None,
-            q_capex[end].val if end in q_capex else None,
-            q_sbc[end].val if end in q_sbc else None,
-            q_debt.get(end),
-            q_cash[end].val if end in q_cash else None,
-            q_eq[end].val if end in q_eq else None,
-            q_min[end].val if end in q_min else None,
-            q_sh_end[end].val if end in q_sh_end else None,
-            q_dil[end].val if end in q_dil else None,
-            q_div[end].val if end in q_div else None,
-            q_tax[end].val if end in q_tax else None,
-            q_pretax[end].val if end in q_pretax else None,
-            "SEC_10Q",
-        ))
+        for end in sorted(set(q_ni) | set(q_rev)):
+            anchor = q_ni.get(end) or q_rev.get(end)
+            if not anchor:
+                continue
+            q_ebit_v = _derive_ebit(
+                q_ebit[end].val if end in q_ebit else None,
+                q_pretax[end].val if end in q_pretax else None,
+                q_int[end].val if end in q_int else None,
+                q_gp[end].val if end in q_gp else None,
+                q_opex[end].val if end in q_opex else None,
+            )
+            rows.append((
+                ticker, "US", end, "QUARTERLY", anchor.start,
+                anchor.filed, False, anchor.accn, "CON",
+                q_rev[end].val if end in q_rev else None,
+                q_ebit_v,
+                q_ni[end].val if end in q_ni else None,
+                q_ocf[end].val if end in q_ocf else None,
+                q_capex[end].val if end in q_capex else None,
+                q_sbc[end].val if end in q_sbc else None,
+                q_debt.get(end),
+                q_cash[end].val if end in q_cash else None,
+                q_eq[end].val if end in q_eq else None,
+                q_min[end].val if end in q_min else None,
+                q_sh_end[end].val if end in q_sh_end else None,
+                q_dil[end].val if end in q_dil else None,
+                q_div[end].val if end in q_div else None,
+                q_tax[end].val if end in q_tax else None,
+                q_pretax[end].val if end in q_pretax else None,
+                "SEC_10Q",
+            ))
 
     return rows
 
@@ -1356,17 +1472,7 @@ def ingest_us_sec(con, max_us: int | None = None) -> list[str]:
         except Exception as exc:
             return tk, f"PARSE_ERR:{exc}", []
 
-    insert_sql = """
-        INSERT OR REPLACE INTO raw_financial_periods (
-            ticker, market, period_end, period_type, period_start,
-            filing_date, filing_date_estimated, filing_version, accounting_basis,
-            revenue, ebit, net_income, operating_cash_flow, capex,
-            stock_based_compensation, total_debt, cash_and_equivalents,
-            shareholders_equity, minority_interest, period_end_shares,
-            diluted_shares, dividends_paid, tax_expense, pretax_income, source
-        ) VALUES (?, ?, CAST(? AS DATE), ?, CAST(? AS DATE), CAST(? AS DATE), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """
-
+    con.execute("DELETE FROM raw_financial_periods WHERE market = 'US'")
     ok_cnt = 0
     miss_cnt = 0
     total_rows = 0
@@ -1387,14 +1493,14 @@ def ingest_us_sec(con, max_us: int | None = None) -> list[str]:
                 "INSERT OR REPLACE INTO ingest_audit_log (source, item_key, status, rows_loaded, detail) VALUES (?, ?, ?, ?, ?)",
                 ("SEC_FACTS", tk, status, len(rows), None),
             )
-            if len(batch_rows) >= 4000:
-                con.executemany(insert_sql, batch_rows)
+            if len(batch_rows) >= 15000:
+                _bulk_insert_periods(con, batch_rows)
                 batch_rows.clear()
             if idx % 50 == 0 or idx == len(unique_entries):
                 print(f"[SEC] Progress: {idx}/{len(unique_entries)} (OK={ok_cnt}, miss={miss_cnt}, rows={total_rows})")
 
     if batch_rows:
-        con.executemany(insert_sql, batch_rows)
+        _bulk_insert_periods(con, batch_rows)
     print(f"[SEC] Finished: {ok_cnt} OK, {miss_cnt} missed, {total_rows} PIT period rows.")
     return [e["ticker"] for e in unique_entries]
 

@@ -29,6 +29,7 @@ data class ScoringRequestDto(
     val id: String,
     val asOfDate: String? = null,
     val growthWindowYears: Int = 7,
+    val extraGrowthWindows: List<Int> = emptyList(),
     val includeBaseline: Boolean = true,
     val companies: List<CompanyInputDto>,
 )
@@ -377,6 +378,45 @@ fun main(args: Array<String>) {
                 companies = outCompanies,
             ),
         )
+
+        // Optional extra growth windows (Plateau sensitivity) evaluated in-memory without re-parsing JSON!
+        for (extraWin in req.extraGrowthWindows) {
+            val t1 = System.nanoTime()
+            val extraEvals = engine.scoreUniverse(
+                inputs = domainInputs,
+                asOfDate = req.asOfDate,
+                growthWindowYears = extraWin,
+            )
+            val extraMs = (System.nanoTime() - t1) / 1_000_000.0
+            val extraDtos = ArrayList<EvaluatedCompanyDto>(extraEvals.size)
+            for (idx in extraEvals.indices) {
+                val ev = extraEvals[idx]
+                val inp = domainInputs[idx]
+                extraDtos.add(
+                    EvaluatedCompanyDto(
+                        ticker = ev.ticker,
+                        market = ev.market.code,
+                        sector = inp.sector,
+                        assetClass = inp.assetClass.name,
+                        score = ev.score,
+                        category = ev.category.label,
+                        qualityStatus = ev.qualityStatus.name,
+                        qualityFlags = emptyList(),
+                        metricCoverage = ev.metricCoverage.finiteOrNull() ?: 0.0,
+                        validAnnualCount = ev.metrics.validAnnualCount,
+                    ),
+                )
+            }
+            responses.add(
+                ScoringResponseDto(
+                    id = "${req.id}|w$extraWin",
+                    asOfDate = req.asOfDate,
+                    growthWindowYears = extraWin,
+                    elapsedMs = extraMs,
+                    companies = extraDtos,
+                ),
+            )
+        }
     }
 
     val payload = json.encodeToString(BatchResponseDto(results = responses))

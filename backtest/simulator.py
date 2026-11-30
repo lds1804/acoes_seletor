@@ -13,6 +13,7 @@ Anti-overfitting discipline:
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -101,7 +102,27 @@ def load_pit_inputs_from_duckdb(
             }
 
     # 4. PIT financial periods (STRICTLY filing_date <= rebalance_date via v_pit_financial_periods)
+    # Strip None fields so JSON payload is ~65% smaller (Kotlin DTOs default optional fields to null).
     periods_by_date_tk: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    _OPT_FIELDS = (
+        ("periodStart", 5),
+        ("filingVersion", 7),
+        ("revenue", 9),
+        ("ebit", 10),
+        ("netIncome", 11),
+        ("operatingCashFlow", 12),
+        ("capex", 13),
+        ("stockBasedCompensation", 14),
+        ("totalDebt", 15),
+        ("cashAndEquivalents", 16),
+        ("shareholdersEquity", 17),
+        ("minorityInterest", 18),
+        ("periodEndShares", 19),
+        ("dilutedShares", 20),
+        ("dividendsPaid", 21),
+        ("taxExpense", 22),
+        ("pretaxIncome", 23),
+    )
     for row in con.execute(
         """
         SELECT
@@ -119,6 +140,8 @@ def load_pit_inputs_from_duckdb(
             shareholders_equity, minority_interest, period_end_shares,
             diluted_shares, dividends_paid, tax_expense, pretax_income, source
         FROM v_pit_financial_periods
+        WHERE (period_type = 'ANNUAL' AND period_end >= rebalance_date - INTERVAL 11 YEAR)
+           OR (period_type = 'QUARTERLY' AND period_end >= rebalance_date - INTERVAL 4 YEAR)
         ORDER BY rebalance_date, ticker, period_end
         """
     ).fetchall():
@@ -127,32 +150,23 @@ def load_pit_inputs_from_duckdb(
         mkt = row[2]
         if rdate not in date_set or mkt not in mkt_set:
             continue
-        periods_by_date_tk[(rdate, tk)].append(
-            {
-                "periodEnd": row[3],
-                "periodType": row[4],
-                "periodStart": row[5],
-                "filingDate": row[6],
-                "filingVersion": row[7],
-                "accountingBasis": row[8] or "CON",
-                "revenue": _clean_float(row[9]),
-                "ebit": _clean_float(row[10]),
-                "netIncome": _clean_float(row[11]),
-                "operatingCashFlow": _clean_float(row[12]),
-                "capex": _clean_float(row[13]),
-                "stockBasedCompensation": _clean_float(row[14]),
-                "totalDebt": _clean_float(row[15]),
-                "cashAndEquivalents": _clean_float(row[16]),
-                "shareholdersEquity": _clean_float(row[17]),
-                "minorityInterest": _clean_float(row[18]),
-                "periodEndShares": _clean_float(row[19]),
-                "dilutedShares": _clean_float(row[20]),
-                "dividendsPaid": _clean_float(row[21]),
-                "taxExpense": _clean_float(row[22]),
-                "pretaxIncome": _clean_float(row[23]),
-                "source": row[24] or "UNKNOWN",
-            }
-        )
+        p_dict: dict[str, Any] = {
+            "periodEnd": row[3],
+            "periodType": row[4],
+            "filingDate": row[6],
+            "accountingBasis": row[8] or "CON",
+            "source": row[24] or "UNKNOWN",
+        }
+        for key_name, col_idx in _OPT_FIELDS:
+            val = row[col_idx]
+            if val is not None:
+                if col_idx >= 9:
+                    fv = _clean_float(val)
+                    if fv is not None:
+                        p_dict[key_name] = fv
+                else:
+                    p_dict[key_name] = val
+        periods_by_date_tk[(rdate, tk)].append(p_dict)
 
     # Assemble per (market, rebalance_date)
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -461,9 +475,8 @@ def run_full_simulation(
 
     window_by_date = dict(REBALANCE_SCHEDULE)
 
-    # Build ONE single batch payload for the Kotlin JVM engine:
-    # - Main run (growthWindowYears = 7, includeBaseline = True) for every (market, rebalance_date)
-    # - Plateau sensitivity runs (growthWindowYears = 4, 5, 6, includeBaseline = False)
+    # Send ONE single batch to ONE JVM with `extraGrowthWindows: [4, 5, 6]`:
+    # Kotlin parses the 10-year dataset ONCE and evaluates all 4 growth windows in-memory (~1.5s)!
     batch_requests: list[dict[str, Any]] = []
     for mkt in MARKETS:
         for rdate, _ in REBALANCE_SCHEDULE:
@@ -472,23 +485,14 @@ def run_full_simulation(
                 continue
             batch_requests.append(
                 {
-                    "id": f"{mkt}|{rdate}|w7",
+                    "id": f"{mkt}|{rdate}",
                     "asOfDate": rdate,
                     "growthWindowYears": 7,
+                    "extraGrowthWindows": [4, 5, 6],
                     "includeBaseline": True,
                     "companies": comps,
                 }
             )
-            for win in (4, 5, 6):
-                batch_requests.append(
-                    {
-                        "id": f"{mkt}|{rdate}|w{win}",
-                        "asOfDate": rdate,
-                        "growthWindowYears": win,
-                        "includeBaseline": False,
-                        "companies": comps,
-                    }
-                )
 
     results_by_id, t_jvm = run_engine_batch(batch_requests, jar_path=jar_path)
 
@@ -498,8 +502,9 @@ def run_full_simulation(
     kotlin_ms_total = 0.0
 
     for req_id, resp in results_by_id.items():
-        mkt, rdate, w_tag = req_id.split("|")
-        win = int(w_tag[1:])
+        parts = req_id.split("|")
+        mkt, rdate = parts[0], parts[1]
+        win = int(resp.get("growthWindowYears", 7))
         kotlin_ms_total += float(resp.get("elapsedMs", 0.0))
         wname = window_by_date[rdate]
         for c in resp.get("companies", []):
@@ -551,11 +556,53 @@ def run_full_simulation(
                 }
             )
 
-    main_df = pl.DataFrame(main_rows)
+    main_schema = {
+        "rebalance_date": pl.Utf8,
+        "window_name": pl.Utf8,
+        "market": pl.Utf8,
+        "ticker": pl.Utf8,
+        "name": pl.Utf8,
+        "sector": pl.Utf8,
+        "asset_class": pl.Utf8,
+        "score_v7": pl.Int64,
+        "category_v7": pl.Utf8,
+        "quality_status": pl.Utf8,
+        "quality_flags": pl.Utf8,
+        "val_pct": pl.Float64,
+        "prof_pct": pl.Float64,
+        "grow_pct": pl.Float64,
+        "qual_pct": pl.Float64,
+        "metric_coverage": pl.Float64,
+        "pe": pl.Float64,
+        "pb": pl.Float64,
+        "ev_to_ebit": pl.Float64,
+        "fcf_yield": pl.Float64,
+        "roic": pl.Float64,
+        "roe": pl.Float64,
+        "cash_conv_3y": pl.Float64,
+        "robust_growth": pl.Float64,
+        "pegy": pl.Float64,
+        "dy_ttm": pl.Float64,
+        "net_debt_to_ebit": pl.Float64,
+        "market_cap": pl.Float64,
+        "score_v6": pl.Int64,
+        "category_v6": pl.Utf8,
+        "v6_disqualified": pl.Boolean,
+    }
+    main_df = pl.DataFrame(main_rows, schema=main_schema)
     main_df = main_df.join(ret_df, on=["rebalance_date", "ticker", "market"], how="left")
     main_df = main_df.join(blow_df, on=["rebalance_date", "ticker", "market"], how="left")
 
-    plateau_df = pl.DataFrame(plateau_rows)
+    plateau_schema = {
+        "rebalance_date": pl.Utf8,
+        "window_name": pl.Utf8,
+        "market": pl.Utf8,
+        "growth_window": pl.Int64,
+        "ticker": pl.Utf8,
+        "score_v7": pl.Int64,
+        "quality_status": pl.Utf8,
+    }
+    plateau_df = pl.DataFrame(plateau_rows, schema=plateau_schema)
     plateau_df = plateau_df.join(
         ret_df.select(["rebalance_date", "ticker", "market", "return_12m", "return_24m"]),
         on=["rebalance_date", "ticker", "market"],

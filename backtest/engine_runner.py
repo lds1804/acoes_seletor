@@ -49,7 +49,7 @@ def run_engine_batch(
             json.dump({"requests": requests_payload}, f, separators=(",", ":"))
 
         proc = subprocess.run(
-            [java_bin, "-Xmx768m", "-jar", str(jar_path), "--in", str(in_file), "--out", str(out_file)],
+            [java_bin, "-Xmx1536m", "-jar", str(jar_path), "--in", str(in_file), "--out", str(out_file)],
             capture_output=True,
             text=True,
             timeout=timeout_sec,

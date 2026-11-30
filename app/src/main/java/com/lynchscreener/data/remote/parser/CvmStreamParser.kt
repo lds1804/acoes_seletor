@@ -281,12 +281,12 @@ object CvmStreamParser {
         val cols = parseHeader(header)
         val iCnpj = cols["cnpj_cia"] ?: return
         val iRef = cols["dt_refer"] ?: return
-        val iTotal = cols["qt_acao_total_cap_integral"] ?: -1
-        val iOrd = cols["qt_acao_ordinaria_cap_integral"] ?: -1
-        val iPref = cols["qt_acao_pref_cap_integral"] ?: -1
-        val iTreasTotal = cols["qt_acao_total_tesouraria"] ?: -1
-        val iTreasOrd = cols["qt_acao_ordinaria_tesouraria"] ?: -1
-        val iTreasPref = cols["qt_acao_pref_tesouraria"] ?: -1
+        val iTotal = cols["qt_acao_total_cap_integr"] ?: cols["qt_acao_total_cap_integral"] ?: -1
+        val iOrd = cols["qt_acao_ordin_cap_integr"] ?: cols["qt_acao_ordinaria_cap_integral"] ?: -1
+        val iPref = cols["qt_acao_pref_cap_integr"] ?: cols["qt_acao_pref_cap_integral"] ?: -1
+        val iTreasTotal = cols["qt_acao_total_tesouro"] ?: cols["qt_acao_total_tesouraria"] ?: -1
+        val iTreasOrd = cols["qt_acao_ordin_tesouro"] ?: cols["qt_acao_ordinaria_tesouraria"] ?: -1
+        val iTreasPref = cols["qt_acao_pref_tesouro"] ?: cols["qt_acao_pref_tesouraria"] ?: -1
 
         while (true) {
             val line = reader.readLine() ?: break

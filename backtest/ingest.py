@@ -524,12 +524,12 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                         kr = fm.get("dt_refer")
                         if not (kc and kr):
                             continue
-                        kt = fm.get("qt_acao_total_cap_integral")
-                        ko = fm.get("qt_acao_ordinaria_cap_integral")
-                        kp = fm.get("qt_acao_pref_cap_integral")
-                        ktt = fm.get("qt_acao_total_tesouraria")
-                        kto = fm.get("qt_acao_ordinaria_tesouraria")
-                        ktp = fm.get("qt_acao_pref_tesouraria")
+                        kt = fm.get("qt_acao_total_cap_integr") or fm.get("qt_acao_total_cap_integral")
+                        ko = fm.get("qt_acao_ordin_cap_integr") or fm.get("qt_acao_ordinaria_cap_integral")
+                        kp = fm.get("qt_acao_pref_cap_integr") or fm.get("qt_acao_pref_cap_integral")
+                        ktt = fm.get("qt_acao_total_tesouro") or fm.get("qt_acao_total_tesouraria")
+                        kto = fm.get("qt_acao_ordin_tesouro") or fm.get("qt_acao_ordinaria_tesouraria")
+                        ktp = fm.get("qt_acao_pref_tesouro") or fm.get("qt_acao_pref_tesouraria")
                         for row in rd:
                             cnpj = (row.get(kc) or "").strip()
                             if cnpj not in target_cnpjs:
@@ -1468,24 +1468,62 @@ def ingest_prices_and_benchmarks(con) -> None:
     missing = 0
 
     def flush():
-        if px_batch:
-            con.executemany(
-                "INSERT OR REPLACE INTO raw_prices (ticker, market, trade_date, close, adj_close, volume) VALUES (?, ?, CAST(? AS DATE), ?, ?, ?)",
-                px_batch,
-            )
-            px_batch.clear()
-        if sp_batch:
-            con.executemany(
-                "INSERT OR REPLACE INTO raw_splits (ticker, split_date, factor) VALUES (?, CAST(? AS DATE), ?)",
-                sp_batch,
-            )
-            sp_batch.clear()
-        if dv_batch:
-            con.executemany(
-                "INSERT OR REPLACE INTO raw_dividends (ticker, ex_date, amount) VALUES (?, CAST(? AS DATE), ?)",
-                dv_batch,
-            )
-            dv_batch.clear()
+        import polars as pl
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="lynch_px_") as td:
+            td_p = Path(td)
+            if px_batch:
+                p = td_p / "px.parquet"
+                pl.DataFrame(
+                    px_batch,
+                    schema={
+                        "ticker": pl.Utf8,
+                        "market": pl.Utf8,
+                        "trade_date": pl.Utf8,
+                        "close": pl.Float64,
+                        "adj_close": pl.Float64,
+                        "volume": pl.Float64,
+                    },
+                    orient="row",
+                ).write_parquet(p)
+                con.execute(
+                    f"""
+                    INSERT OR REPLACE INTO raw_prices (ticker, market, trade_date, close, adj_close, volume)
+                    SELECT ticker, market, CAST(trade_date AS DATE), close, adj_close, volume
+                    FROM read_parquet('{p.as_posix()}')
+                    """
+                )
+                px_batch.clear()
+            if sp_batch:
+                p = td_p / "sp.parquet"
+                pl.DataFrame(
+                    sp_batch,
+                    schema={"ticker": pl.Utf8, "split_date": pl.Utf8, "factor": pl.Float64},
+                    orient="row",
+                ).write_parquet(p)
+                con.execute(
+                    f"""
+                    INSERT OR REPLACE INTO raw_splits (ticker, split_date, factor)
+                    SELECT ticker, CAST(split_date AS DATE), factor
+                    FROM read_parquet('{p.as_posix()}')
+                    """
+                )
+                sp_batch.clear()
+            if dv_batch:
+                p = td_p / "dv.parquet"
+                pl.DataFrame(
+                    dv_batch,
+                    schema={"ticker": pl.Utf8, "ex_date": pl.Utf8, "amount": pl.Float64},
+                    orient="row",
+                ).write_parquet(p)
+                con.execute(
+                    f"""
+                    INSERT OR REPLACE INTO raw_dividends (ticker, ex_date, amount)
+                    SELECT ticker, CAST(ex_date AS DATE), amount
+                    FROM read_parquet('{p.as_posix()}')
+                    """
+                )
+                dv_batch.clear()
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         futs = [pool.submit(fetch_one, t) for t in targets]

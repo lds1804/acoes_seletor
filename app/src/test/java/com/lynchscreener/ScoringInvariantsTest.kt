@@ -37,7 +37,7 @@ class ScoringInvariantsTest {
         val universe = buildSyntheticUniverse(count = 1_000, seed = 42L)
 
         // Warm up JIT so we measure steady-state engine speed (not cold class loading)
-        repeat(5) { engine.scoreUniverse(universe) }
+        repeat(12) { engine.scoreUniverse(universe) }
 
         val runs = 15
         val timingsMs = DoubleArray(runs)

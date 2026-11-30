@@ -52,6 +52,31 @@ object CrossSectionalScorer {
     const val WINSOR_LOW_Q = 0.02
     const val WINSOR_HIGH_Q = 0.98
 
+    /**
+     * Sector blending is OFF: ranking is vs. the AssetClass peer group only. Sector shrinkage (K=8) was
+     * the worst variant on the 2016–2020 diagnostic window (negative US IC, Q5-Q1 < 0) — see ablation.
+     */
+    const val USE_SECTOR_BLEND = false
+
+    // Universal downside-risk score caps (same for BR and US; chosen on 2016–2020 diagnostic window only).
+    const val VALUE_TRAP_SCORE_CAP = 50
+    const val NEGATIVE_CASH_CONVERSION_SCORE_CAP = 48
+    const val LOW_CASH_CONVERSION_LIMIT = 0.40
+    const val LOW_CASH_CONVERSION_SCORE_CAP = 62
+    const val HIGH_LEVERAGE_NET_DEBT_EBIT = 4.0
+    const val HIGH_LEVERAGE_SCORE_CAP = 60
+
+    // Growth gate: negative robust growth cannot earn a high growth percentile.
+    const val GROWTH_GATE_SEVERE = -0.10
+    const val GROWTH_GATE_SEVERE_BONUS = 5.0
+    const val GROWTH_GATE_SEVERE_CEIL = 35.0
+    const val GROWTH_GATE_MILD_BONUS = 10.0
+    const val GROWTH_GATE_MILD_CEIL = 45.0
+
+    // GARP: PEGY carries half of the NON_FINANCIAL valuation pillar.
+    private const val W_GARP_PEGY = 0.50
+    private const val W_GARP_OTHER = 0.25
+
     private const val M_EV_EBIT = 0
     private const val M_FCF_YIELD = 1
     private const val M_PEGY = 2
@@ -75,6 +100,7 @@ object CrossSectionalScorer {
     private const val M_PROFIT_CONSIST = 20
     private const val M_EARN_VOL = 21
     private const val M_PAYOUT_COH = 22
+    private const val M_PB = 23
 
     private const val RAT_VAL_NF = 0
     private const val RAT_VAL_FIN = 1
@@ -84,16 +110,24 @@ object CrossSectionalScorer {
     private const val RAT_GROWTH = 5
     private const val RAT_QUAL_FIN = 6
     private const val RAT_QUAL_NF = 7
+    private const val RAT_VAL_CYC2 = 8
+    private const val RAT_PROF_CYC = 9
+    private const val RAT_GROWTH_CYC = 10
+    private const val RAT_QUAL_CYC = 11
 
     private val RATIONALE_DESCS = arrayOf(
-        "EV/EBIT, AdjFCF Yield e PEGY",
-        "P/VP ajustado ao ROE, P/L e DY",
+        "PEGY (50%), EV/EBIT e AdjFCF Yield",
+        "P/VP ajustado ao ROE, PEGY (ou P/L) e DY",
         "EV/EBIT e P/L normalizados pelo ciclo",
         "ROE TTM, ROE médio 3a e estabilidade 5a",
         "ROIC TTM e ROIC médio 3 anos",
         "Regressão log-EPS 5–7a, receita YoY e margem YoY",
         "Consistência de lucro, volatilidade e payout",
         "FCF/Lucro 3a, diluição de ações e Dív.Líq/EBIT",
+        "P/VP (50%), EV/EBIT e AdjFCF Yield",
+        "Consistência de lucro e ROE",
+        "Regressão log-EPS 5–7a e margem YoY",
+        "Dív.Líq/EBIT, FCF/Lucro 3a e consistência de lucro",
     )
 
     private val INSUFFICIENT_RATIONALE = Array(RATIONALE_DESCS.size) { i ->
@@ -247,6 +281,7 @@ object CrossSectionalScorer {
         val pProfitConsist = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_PROFIT_CONSIST)
         val pEarnVol = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EARN_VOL)
         val pPayoutCoh = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PAYOUT_COH)
+        val pPb = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PB)
 
         val valArr = DoubleArray(n) { Double.NaN }
         val profArr = DoubleArray(n) { Double.NaN }
@@ -266,24 +301,32 @@ object CrossSectionalScorer {
                     val a = pEvEbit[i]; val b = pFcfYield[i]; val c = pPegy[i]
                     expectedMetrics += 3
                     availableMetrics += countValid3(a, b, c)
-                    combine3(a, b, c)
+                    combineWeighted3(c, W_GARP_PEGY, a, W_GARP_OTHER, b, W_GARP_OTHER)
                 }
                 AssetClass.FINANCIAL, AssetClass.REIT -> {
-                    val a = pPbAdjRoe[i]; val b = pPe[i]; val c = pDy[i]
+                    val a = pPbAdjRoe[i]
+                    val b = if (!pPegy[i].isNaN()) pPegy[i] else pPe[i]
+                    val c = pDy[i]
                     expectedMetrics += 3
                     availableMetrics += countValid3(a, b, c)
                     combine3(a, b, c)
                 }
                 AssetClass.CYCLICAL -> {
-                    val a = pEvNormEbit[i]; val b = pPeNorm[i]
-                    expectedMetrics += 2
-                    availableMetrics += countValid2(a, b)
-                    combine2(a, b)
+                    val a = pPb[i]; val b = pEvEbit[i]; val c = pFcfYield[i]
+                    expectedMetrics += 3
+                    availableMetrics += countValid3(a, b, c)
+                    combineWeighted3(a, W_GARP_PEGY, b, W_GARP_OTHER, c, W_GARP_OTHER)
                 }
             }
 
             profArr[i] = when (ac) {
-                AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> {
+                AssetClass.CYCLICAL -> {
+                    val a = pProfitConsist[i]; val b = pRoe[i]
+                    expectedMetrics += 2
+                    availableMetrics += countValid2(a, b)
+                    combine2(a, b)
+                }
+                AssetClass.NON_FINANCIAL -> {
                     val r1 = if (m.isCapitalNegativeCompounder) CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE else pRoic[i]
                     val r2 = if (m.isCapitalNegativeCompounder) CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE else pRoic3y[i]
                     expectedMetrics += 2
@@ -311,7 +354,13 @@ object CrossSectionalScorer {
             }
 
             growArr[i] = when (ac) {
-                AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> {
+                AssetClass.CYCLICAL -> {
+                    val a = pGrowth[i]; val b = pMarginDelta[i]
+                    expectedMetrics += 2
+                    availableMetrics += countValid2(a, b)
+                    combine2(a, b)
+                }
+                AssetClass.NON_FINANCIAL -> {
                     val a = pGrowth[i]; val b = pRevYoY[i]; val c = pMarginDelta[i]
                     expectedMetrics += 3
                     availableMetrics += countValid3(a, b, c)
@@ -332,7 +381,13 @@ object CrossSectionalScorer {
             }
 
             qualArr[i] = when (ac) {
-                AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> {
+                AssetClass.CYCLICAL -> {
+                    val a = pNetDebtEbit[i]; val b = pCashConv[i]; val c = pProfitConsist[i]
+                    expectedMetrics += 3
+                    availableMetrics += countValid3(a, b, c)
+                    combine3(a, b, c)
+                }
+                AssetClass.NON_FINANCIAL -> {
                     val a = pCashConv[i]; val b = pDilution[i]; val c = pNetDebtEbit[i]
                     expectedMetrics += 3
                     availableMetrics += countValid3(a, b, c)
@@ -354,6 +409,20 @@ object CrossSectionalScorer {
         reRankPillarWithinClass(profArr, classIds, scratch)
         reRankPillarWithinClass(growArr, classIds, scratch)
         reRankPillarWithinClass(qualArr, classIds, scratch)
+
+        // Growth gate: a company whose robust EPS growth is negative cannot earn a high growth percentile.
+        for (i in 0 until n) {
+            val g = eligible[i].metrics.robustGrowth
+            val gp = pGrowth[i]
+            if (g != null && g < 0.0 && !growArr[i].isNaN() && !gp.isNaN()) {
+                val ceil = if (g < GROWTH_GATE_SEVERE) {
+                    minOf(gp + GROWTH_GATE_SEVERE_BONUS, GROWTH_GATE_SEVERE_CEIL)
+                } else {
+                    minOf(gp + GROWTH_GATE_MILD_BONUS, GROWTH_GATE_MILD_CEIL)
+                }
+                growArr[i] = minOf(growArr[i], ceil)
+            }
+        }
 
         // Preserve explicit 95th-percentile floor for capital-negative compounders with positive NOPAT
         for (i in 0 until n) {
@@ -405,7 +474,6 @@ object CrossSectionalScorer {
             if (hasIncompleteAccounting) {
                 cappedScore = minOf(cappedScore, INCOMPLETE_DATA_SCORE_CAP)
             }
-            val finalScore = cappedScore.coerceIn(0, 100)
 
             val valBoxed = if (valPct.isNaN()) null else valPct
             val profBoxed = if (profPct.isNaN()) null else profPct
@@ -413,6 +481,28 @@ object CrossSectionalScorer {
             val qualBoxed = if (qualPct.isNaN()) null else qualPct
 
             val category = classifyCategory(r, valBoxed, profBoxed, qualBoxed)
+
+            // Universal downside-risk caps (value trap, negative / low FCF conversion, high leverage).
+            val preRiskScore = cappedScore
+            if (category == LynchCategory.VALUE_TRAP) {
+                cappedScore = minOf(cappedScore, VALUE_TRAP_SCORE_CAP)
+            }
+            if (ac == AssetClass.NON_FINANCIAL || ac == AssetClass.CYCLICAL) {
+                val cc = m.cashConversion3y
+                if (cc != null) {
+                    if (cc < 0.0) {
+                        cappedScore = minOf(cappedScore, NEGATIVE_CASH_CONVERSION_SCORE_CAP)
+                    } else if (cc < LOW_CASH_CONVERSION_LIMIT) {
+                        cappedScore = minOf(cappedScore, LOW_CASH_CONVERSION_SCORE_CAP)
+                    }
+                }
+                val lev = m.netDebtToEbit
+                if (lev != null && lev > HIGH_LEVERAGE_NET_DEBT_EBIT) {
+                    cappedScore = minOf(cappedScore, HIGH_LEVERAGE_SCORE_CAP)
+                }
+            }
+            val riskCapped = cappedScore < preRiskScore
+            val finalScore = cappedScore.coerceIn(0, 100)
 
             val comps = ArrayList<ScoreComponent>(if (finalScore != baseInt) 5 else 4)
             comps.add(
@@ -426,7 +516,7 @@ object CrossSectionalScorer {
                         when (ac) {
                             AssetClass.NON_FINANCIAL -> RAT_VAL_NF
                             AssetClass.FINANCIAL, AssetClass.REIT -> RAT_VAL_FIN
-                            AssetClass.CYCLICAL -> RAT_VAL_CYC
+                            AssetClass.CYCLICAL -> RAT_VAL_CYC2
                         },
                     ),
                 ),
@@ -444,6 +534,7 @@ object CrossSectionalScorer {
                             profPct,
                             when (ac) {
                                 AssetClass.FINANCIAL, AssetClass.REIT -> RAT_PROF_FIN
+                                AssetClass.CYCLICAL -> RAT_PROF_CYC
                                 else -> RAT_PROF_NF
                             },
                         )
@@ -456,7 +547,7 @@ object CrossSectionalScorer {
                     label = "Crescimento e Momentum (25%)",
                     points = growPts,
                     maxPoints = PILLAR_WEIGHT,
-                    rationale = cachedRationale(growPct, RAT_GROWTH),
+                    rationale = cachedRationale(growPct, if (ac == AssetClass.CYCLICAL) RAT_GROWTH_CYC else RAT_GROWTH),
                 ),
             )
             comps.add(
@@ -469,16 +560,20 @@ object CrossSectionalScorer {
                         qualPct,
                         when (ac) {
                             AssetClass.FINANCIAL, AssetClass.REIT -> RAT_QUAL_FIN
+                            AssetClass.CYCLICAL -> RAT_QUAL_CYC
                             else -> RAT_QUAL_NF
                         },
                     ),
                 ),
             )
             if (finalScore != baseInt) {
-                val capKey = if (lossMaking) "LOSS_CAP" else "QUALITY_CAP"
-                val capLabel = if (lossMaking) "Ajuste prejuízo TTM" else "Teto dados incompletos"
+                val riskDominates = riskCapped && !lossMaking
+                val capKey = if (lossMaking) "LOSS_CAP" else if (riskDominates) "RISK_CAP" else "QUALITY_CAP"
+                val capLabel = if (lossMaking) "Ajuste prejuízo TTM" else if (riskDominates) "Teto risco (armadilha/caixa/alavancagem)" else "Teto dados incompletos"
                 val capRationale = if (lossMaking) {
                     "Lucro TTM não-positivo limita a nota a $LOSS_MAKING_SCORE_CAP."
+                } else if (riskDominates) {
+                    "Armadilha de valor, conversão de caixa 3a negativa/baixa ou Dív.Líq/EBIT > $HIGH_LEVERAGE_NET_DEBT_EBIT limitam a nota."
                 } else {
                     "Cobertura contábil parcial (DFC/dívida ausente ou cobertura < 70%) limita a nota a $INCOMPLETE_DATA_SCORE_CAP."
                 }
@@ -538,6 +633,19 @@ object CrossSectionalScorer {
         if (c == 3) return s / 3.0
         val priorW = (3 - c) * MISSING_METRIC_PRIOR_WEIGHT
         return (s + priorW * 50.0) / (c + priorW)
+    }
+
+    private fun combineWeighted3(a: Double, wa: Double, b: Double, wb: Double, c: Double, wc: Double): Double {
+        var s = 0.0
+        var wp = 0.0
+        var wm = 0.0
+        if (!a.isNaN()) { s += a * wa; wp += wa } else wm += wa
+        if (!b.isNaN()) { s += b * wb; wp += wb } else wm += wb
+        if (!c.isNaN()) { s += c * wc; wp += wc } else wm += wc
+        if (wp == 0.0) return Double.NaN
+        if (wm == 0.0) return s / wp
+        val priorW = wm * MISSING_METRIC_PRIOR_WEIGHT
+        return (s + priorW * 50.0) / (wp + priorW)
     }
 
     private fun reRankPillarWithinClass(
@@ -685,6 +793,7 @@ object CrossSectionalScorer {
             M_PROFIT_CONSIST -> m.profitConsistencyRatio
             M_EARN_VOL -> m.earningsVolatility
             M_PAYOUT_COH -> m.payoutCoherence
+            M_PB -> m.pb
             else -> null
         }
         return if (raw != null && raw.isFinite()) raw else Double.NaN
@@ -742,7 +851,7 @@ object CrossSectionalScorer {
             rawBuf[i] = w
             classCounts[classIds[i]]++
             val sid = sectorIds[i]
-            if (sid >= 0) sectorCounts[sid]++
+            if (USE_SECTOR_BLEND && sid >= 0) sectorCounts[sid]++
         }
 
         var cOff = 0

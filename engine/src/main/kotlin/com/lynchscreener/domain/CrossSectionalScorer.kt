@@ -418,7 +418,7 @@ object CrossSectionalScorer {
         }
         val pools = arrayOfNulls<DoubleArray>(numClasses)
         for (c in 0 until numClasses) {
-            if (classCounts[c] >= 4) pools[c] = DoubleArray(classCounts[c])
+            if (classCounts[c] >= 10) pools[c] = DoubleArray(classCounts[c])
         }
         Arrays.fill(classPos, 0)
         for (i in 0 until n) {

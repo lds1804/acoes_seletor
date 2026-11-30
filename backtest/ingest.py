@@ -254,6 +254,38 @@ def _cvm_scale(raw: str | None) -> float:
     return 1.0
 
 
+def _sum_top_level_accounts(by_code: dict[str, float]) -> float | None:
+    if not by_code:
+        return None
+    keys = list(by_code.keys())
+    total = 0.0
+    for code, val in by_code.items():
+        if any(len(other) < len(code) and code.startswith(other + ".") for other in keys):
+            continue
+        total += val
+    return total
+
+
+def _normalize_cvm_shares(
+    raw_cap_shares: float | None,
+    revenue: float | None,
+    equity: float | None,
+    net_income: float | None,
+    dre_eps: float | None,
+) -> float | None:
+    if raw_cap_shares is not None and raw_cap_shares > 0:
+        eq_ps = (equity / raw_cap_shares) if (equity is not None and equity > 0) else 0.0
+        rev_ps = (revenue / raw_cap_shares) if (revenue is not None and revenue > 0) else 0.0
+        if eq_ps > 500.0 or rev_ps > 1000.0:
+            return raw_cap_shares * 1000.0
+        return raw_cap_shares
+    if net_income is not None and dre_eps is not None and dre_eps != 0.0 and (net_income * dre_eps) > 0:
+        derived = abs(net_income / dre_eps)
+        if math.isfinite(derived) and derived > 0:
+            return derived
+    return None
+
+
 @dataclass
 class CvmAcc:
     cnpj: str
@@ -279,10 +311,33 @@ class CvmAcc:
     min_20309: float | None = None
     ctrl_eq_direct: float | None = None
     ocf: float | None = None
-    capex_sum: float = 0.0
-    has_capex: bool = False
-    div_sum: float = 0.0
-    has_div: bool = False
+    capex_by_code: dict[str, float] = field(default_factory=dict)
+    div_by_code: dict[str, float] = field(default_factory=dict)
+    dre_eps: float | None = None
+    dre_eps_pri: int = 99
+
+    def record_eps(self, code: str, raw_val: float) -> None:
+        if raw_val == 0.0 or not math.isfinite(raw_val):
+            return
+        if code == "3.99.02.01":
+            pri = 1
+        elif code == "3.99.01.01":
+            pri = 2
+        elif code.startswith("3.99.02."):
+            pri = 3
+        elif code.startswith("3.99.01."):
+            pri = 4
+        else:
+            pri = 9
+        if pri < self.dre_eps_pri:
+            self.dre_eps = raw_val
+            self.dre_eps_pri = pri
+
+    def resolved_capex(self) -> float | None:
+        return _sum_top_level_accounts(self.capex_by_code)
+
+    def resolved_div(self) -> float | None:
+        return _sum_top_level_accounts(self.div_by_code)
 
     def update_meta(self, fdate: str | None, estimated: bool, ver: str | None) -> None:
         if fdate:
@@ -645,6 +700,9 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
 
                         is_fin = cnpj_to_ac.get(cnpj) == "FINANCIAL"
                         if kind == "DRE":
+                            if code.startswith("3.99."):
+                                acc.record_eps(code, raw_val)
+                                continue
                             if is_fin:
                                 if code == "3.01" and acc.revenue is None:
                                     acc.revenue = val
@@ -690,15 +748,14 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                                 acc.min_20309 = val
                             elif desc in CONTROLLERS_EQUITY_DESCRIPTIONS:
                                 acc.ctrl_eq_direct = val
-                        elif kind == "DFC" and not is_fin:
-                            if code == "6.01":
-                                acc.ocf = val
-                            elif code.startswith("6.02.") and _cvm_is_capex(desc):
-                                acc.capex_sum += val
-                                acc.has_capex = True
-                            elif code.startswith("6.03.") and _cvm_is_dividend(desc):
-                                acc.div_sum += val
-                                acc.has_div = True
+                        elif kind == "DFC":
+                            if not is_fin:
+                                if code == "6.01":
+                                    acc.ocf = val
+                                elif code.startswith("6.02.") and _cvm_is_capex(desc):
+                                    acc.capex_by_code[code] = val
+                            if code.startswith("6.03.") and _cvm_is_dividend(desc):
+                                acc.div_by_code[code] = val
 
         # Choose CON over IND for balance sheet
         chosen_bal: dict[tuple[str, str], CvmAcc] = {}
@@ -723,7 +780,17 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                     continue
                 f = chosen_flow.get((cnpj, end))
                 b = chosen_bal.get((cnpj, end))
-                sh = cap_shares.get((cnpj, end))
+                ni_v = f.resolved_ni() if f else None
+                eq_v = b.resolved_equity() if b else None
+                sh = _normalize_cvm_shares(
+                    cap_shares.get((cnpj, end)),
+                    f.revenue if f else None,
+                    eq_v,
+                    ni_v,
+                    f.dre_eps if f else None,
+                )
+                capex_v = f.resolved_capex() if f else None
+                div_raw = f.resolved_div() if f else None
                 basis = (f.basis if f else b.basis) if (f or b) else "CON"
                 fdate = max(f.filing_date if f else "", b.filing_date if b else "") or end
                 est = (f.filing_estimated if f else True) and (b.filing_estimated if b else True)
@@ -733,16 +800,16 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                     fdate, est, ver, basis,
                     f.revenue if f else None,
                     f.ebit if f else None,
-                    f.resolved_ni() if f else None,
+                    ni_v,
                     f.ocf if f else None,
-                    f.capex_sum if (f and f.has_capex) else None,
+                    capex_v,
                     None,
                     b.resolved_debt() if b else None,
                     b.resolved_cash() if b else None,
-                    b.resolved_equity() if b else None,
+                    eq_v,
                     b.min_20309 if b else None,
                     sh, sh,
-                    abs(f.div_sum) if (f and f.has_div) else None,
+                    abs(div_raw) if div_raw is not None else None,
                     f.tax_expense if f else None,
                     f.pretax_income if f else None,
                     "CVM_DFP",
@@ -785,10 +852,11 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                         if cd is None:
                             continue
                         if 68 <= cd <= 112:
+                            c_div = curr.resolved_div()
                             dec_dfc[curr.period_end] = (
                                 curr.ocf,
-                                curr.capex_sum if curr.has_capex else None,
-                                abs(curr.div_sum) if curr.has_div else None,
+                                curr.resolved_capex(),
+                                abs(c_div) if c_div is not None else None,
                             )
                         elif idx > 0:
                             prev = ordered[idx - 1]
@@ -796,8 +864,10 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                             if step is None or not (68 <= step <= 112):
                                 continue
                             ocf = _sub(curr.ocf, prev.ocf)
-                            capex = (curr.capex_sum - prev.capex_sum) if (curr.has_capex and prev.has_capex) else None
-                            div = abs(curr.div_sum - prev.div_sum) if (curr.has_div and prev.has_div) else None
+                            c_cap, p_cap = curr.resolved_capex(), prev.resolved_capex()
+                            capex = (c_cap - p_cap) if (c_cap is not None and p_cap is not None) else None
+                            c_dv, p_dv = curr.resolved_div(), prev.resolved_div()
+                            div = abs(c_dv - p_dv) if (c_dv is not None and p_dv is not None) else None
                             dec_dfc[curr.period_end] = (ocf, capex, div)
                             if curr.period_end not in iso_by_end:
                                 syn = CvmAcc(cnpj, curr.period_end, prev.period_end, basis)
@@ -816,22 +886,31 @@ def ingest_b3_cvm(con) -> list[tuple[str, set[str]]]:
                         continue
                     b = chosen_bal.get((cnpj, end))
                     dfc = dec_dfc.get(end)
-                    sh = cap_shares.get((cnpj, end))
+                    ni_v = f.resolved_ni()
+                    eq_v = b.resolved_equity() if b else None
+                    sh = _normalize_cvm_shares(
+                        cap_shares.get((cnpj, end)),
+                        f.revenue,
+                        eq_v,
+                        ni_v,
+                        f.dre_eps,
+                    )
                     fdate = max(f.filing_date, b.filing_date if b else "") or end
                     est = f.filing_estimated and (b.filing_estimated if b else True)
+                    f_div = f.resolved_div()
                     rows.append((
                         tk, "BR", end, "QUARTERLY", f.period_start,
                         fdate, est, f.filing_version or (b.filing_version if b else None), basis,
-                        f.revenue, f.ebit, f.resolved_ni(),
+                        f.revenue, f.ebit, ni_v,
                         dfc[0] if dfc else f.ocf,
-                        dfc[1] if dfc else (f.capex_sum if f.has_capex else None),
+                        dfc[1] if dfc else f.resolved_capex(),
                         None,
                         b.resolved_debt() if b else None,
                         b.resolved_cash() if b else None,
-                        b.resolved_equity() if b else None,
+                        eq_v,
                         b.min_20309 if b else None,
                         sh, sh,
-                        dfc[2] if dfc else (abs(f.div_sum) if f.has_div else None),
+                        dfc[2] if dfc else (abs(f_div) if f_div is not None else None),
                         f.tax_expense, f.pretax_income,
                         "CVM_ITR",
                     ))
@@ -1019,7 +1098,7 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     start = None
                 out_list.append(SecFact(start, end, filed, form, item.get("accn"), fv))
 
-    def resolve_flow(tags: list[str], is_annual: bool) -> dict[str, SecFact]:
+    def resolve_flow(tags: list[str], is_annual: bool, pick_latest: bool = False) -> dict[str, SecFact]:
         merged: dict[str, SecFact] = {}
         for tag in tags:
             per_tag: dict[str, SecFact] = {}
@@ -1038,8 +1117,7 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                 if not is_annual and not (68 <= d <= 112):
                     continue
                 prev = per_tag.get(f.end)
-                # EARLIEST filed date = as originally reported (zero comparative restatement leak!)
-                if prev is None or f.filed < prev.filed:
+                if prev is None or (f.filed > prev.filed if pick_latest else f.filed < prev.filed):
                     per_tag[f.end] = f
             for end, fp in per_tag.items():
                 merged.setdefault(end, fp)
@@ -1091,7 +1169,7 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                 merged.setdefault(end, fp)
         return merged
 
-    def resolve_instant(tags: list[str], is_annual: bool) -> dict[str, SecFact]:
+    def resolve_instant(tags: list[str], is_annual: bool, pick_latest: bool = False) -> dict[str, SecFact]:
         merged: dict[str, SecFact] = {}
         for tag in tags:
             per_tag: dict[str, SecFact] = {}
@@ -1101,18 +1179,18 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                 if not is_annual and f.form not in QUARTER_FORMS:
                     continue
                 prev = per_tag.get(f.end)
-                if prev is None or f.filed < prev.filed:
+                if prev is None or (f.filed > prev.filed if pick_latest else f.filed < prev.filed):
                     per_tag[f.end] = f
             for end, fp in per_tag.items():
                 merged.setdefault(end, fp)
         return merged
 
-    def resolve_debt(is_annual: bool) -> dict[str, float]:
-        nc = resolve_instant(DEBT_NONCURRENT_TAGS, is_annual)
-        tlt = resolve_instant(DEBT_TOTAL_LT_TAGS, is_annual)
-        dc = resolve_instant(DEBT_CURRENT_TOTAL_TAGS, is_annual)
-        ltc = resolve_instant(DEBT_LT_CURRENT_TAGS, is_annual)
-        stb = resolve_instant(DEBT_SHORT_TERM_TAGS, is_annual)
+    def resolve_debt(is_annual: bool, pick_latest: bool = False) -> dict[str, float]:
+        nc = resolve_instant(DEBT_NONCURRENT_TAGS, is_annual, pick_latest)
+        tlt = resolve_instant(DEBT_TOTAL_LT_TAGS, is_annual, pick_latest)
+        dc = resolve_instant(DEBT_CURRENT_TOTAL_TAGS, is_annual, pick_latest)
+        ltc = resolve_instant(DEBT_LT_CURRENT_TAGS, is_annual, pick_latest)
+        stb = resolve_instant(DEBT_SHORT_TERM_TAGS, is_annual, pick_latest)
         out: dict[str, float] = {}
         for end in set(nc) | set(tlt) | set(dc) | set(ltc) | set(stb):
             v_nc = nc[end].val if end in nc else None
@@ -1137,47 +1215,49 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
 
     rows: list[tuple] = []
 
-    # Annuals
-    ann_rev = resolve_flow(REVENUE_TAGS, True)
-    ann_ebit = resolve_flow(EBIT_TAGS, True)
-    ann_ni = resolve_flow(NET_INCOME_TAGS, True)
-    ann_ocf = resolve_flow(OCF_TAGS, True)
-    ann_capex = resolve_flow(CAPEX_TAGS, True)
-    ann_sbc = resolve_flow(SBC_TAGS, True)
-    ann_div = resolve_flow(DIVIDENDS_PAID_TAGS, True)
-    ann_tax = resolve_flow(TAX_TAGS, True)
-    ann_pretax = resolve_flow(PRETAX_TAGS, True)
-    ann_dil = resolve_flow(DILUTED_SHARES_TAGS, True)
-    ann_eq = resolve_instant(EQUITY_TAGS, True)
-    ann_min = resolve_instant(MINORITY_TAGS, True)
-    ann_cash = resolve_instant(CASH_TAGS, True)
-    ann_sh_end = resolve_instant(PERIOD_END_SHARES_TAGS, True)
-    ann_debt = resolve_debt(True)
+    # Annuals: emit BOTH earliest as-reported filing AND latest restated filing (when distinct
+    # filed date exists) so DuckDB preserves true multi-version PIT restatement history!
+    for pick_latest in (False, True):
+        ann_rev = resolve_flow(REVENUE_TAGS, True, pick_latest)
+        ann_ebit = resolve_flow(EBIT_TAGS, True, pick_latest)
+        ann_ni = resolve_flow(NET_INCOME_TAGS, True, pick_latest)
+        ann_ocf = resolve_flow(OCF_TAGS, True, pick_latest)
+        ann_capex = resolve_flow(CAPEX_TAGS, True, pick_latest)
+        ann_sbc = resolve_flow(SBC_TAGS, True, pick_latest)
+        ann_div = resolve_flow(DIVIDENDS_PAID_TAGS, True, pick_latest)
+        ann_tax = resolve_flow(TAX_TAGS, True, pick_latest)
+        ann_pretax = resolve_flow(PRETAX_TAGS, True, pick_latest)
+        ann_dil = resolve_flow(DILUTED_SHARES_TAGS, True, pick_latest)
+        ann_eq = resolve_instant(EQUITY_TAGS, True, pick_latest)
+        ann_min = resolve_instant(MINORITY_TAGS, True, pick_latest)
+        ann_cash = resolve_instant(CASH_TAGS, True, pick_latest)
+        ann_sh_end = resolve_instant(PERIOD_END_SHARES_TAGS, True, pick_latest)
+        ann_debt = resolve_debt(True, pick_latest)
 
-    for end in sorted(set(ann_ni) | set(ann_rev) | set(ann_eq)):
-        anchor = ann_ni.get(end) or ann_rev.get(end) or ann_eq.get(end)
-        if not anchor:
-            continue
-        rows.append((
-            ticker, "US", end, "ANNUAL", anchor.start,
-            anchor.filed, False, anchor.accn, "CON",
-            ann_rev[end].val if end in ann_rev else None,
-            ann_ebit[end].val if end in ann_ebit else None,
-            ann_ni[end].val if end in ann_ni else None,
-            ann_ocf[end].val if end in ann_ocf else None,
-            ann_capex[end].val if end in ann_capex else None,
-            ann_sbc[end].val if end in ann_sbc else None,
-            ann_debt.get(end),
-            ann_cash[end].val if end in ann_cash else None,
-            ann_eq[end].val if end in ann_eq else None,
-            ann_min[end].val if end in ann_min else None,
-            ann_sh_end[end].val if end in ann_sh_end else None,
-            ann_dil[end].val if end in ann_dil else None,
-            ann_div[end].val if end in ann_div else None,
-            ann_tax[end].val if end in ann_tax else None,
-            ann_pretax[end].val if end in ann_pretax else None,
-            "SEC_10K",
-        ))
+        for end in sorted(set(ann_ni) | set(ann_rev) | set(ann_eq)):
+            anchor = ann_ni.get(end) or ann_rev.get(end) or ann_eq.get(end)
+            if not anchor:
+                continue
+            rows.append((
+                ticker, "US", end, "ANNUAL", anchor.start,
+                anchor.filed, False, anchor.accn, "CON",
+                ann_rev[end].val if end in ann_rev else None,
+                ann_ebit[end].val if end in ann_ebit else None,
+                ann_ni[end].val if end in ann_ni else None,
+                ann_ocf[end].val if end in ann_ocf else None,
+                ann_capex[end].val if end in ann_capex else None,
+                ann_sbc[end].val if end in ann_sbc else None,
+                ann_debt.get(end),
+                ann_cash[end].val if end in ann_cash else None,
+                ann_eq[end].val if end in ann_eq else None,
+                ann_min[end].val if end in ann_min else None,
+                ann_sh_end[end].val if end in ann_sh_end else None,
+                ann_dil[end].val if end in ann_dil else None,
+                ann_div[end].val if end in ann_div else None,
+                ann_tax[end].val if end in ann_tax else None,
+                ann_pretax[end].val if end in ann_pretax else None,
+                "SEC_10K",
+            ))
 
     # Quarters
     q_rev = resolve_quarter_flow(REVENUE_TAGS)

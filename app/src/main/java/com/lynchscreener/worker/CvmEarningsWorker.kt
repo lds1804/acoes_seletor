@@ -71,24 +71,25 @@ class CvmEarningsWorker(
             )
 
             // Phase 2 zero-OOM streaming ingest into raw `financial_periods` (includes Units!)
-            if (screenerRepository != null) {
+            val sr = screenerRepository
+            if (sr != null) {
                 runCatching {
-                    val fca = client.streamFcaMapping(cacheDao = screenerRepository.httpCacheDao)
-                    val targets = screenerRepository.updateCvmIds(fca)
+                    val fca = client.streamFcaMapping(cacheDao = sr.httpCacheDao)
+                    val targets = sr.updateCvmIds(fca)
                     val streamedPeriods = client.streamStatementZip(
                         year = year,
                         isItr = isItr,
                         targetsByCnpj = targets,
-                        cacheDao = screenerRepository.httpCacheDao,
+                        cacheDao = sr.httpCacheDao,
                     )
                     if (streamedPeriods != null && streamedPeriods.isNotEmpty()) {
                         val syncedTickers = streamedPeriods.mapTo(HashSet()) { it.ticker }
-                        screenerRepository.saveFinancialPeriods(streamedPeriods, syncedTickers)
+                        sr.saveFinancialPeriods(streamedPeriods, syncedTickers)
                         SyncEventLog.log(
                             "CVM streaming ${if (isItr) "ITR" else "DFP"} $year: " +
                                 "${streamedPeriods.size} períodos brutos gravados (${syncedTickers.size} ativos)",
                         )
-                        screenerRepository.recomputeMarket(Market.BR)
+                        sr.recomputeMarket(Market.BR)
                     }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err

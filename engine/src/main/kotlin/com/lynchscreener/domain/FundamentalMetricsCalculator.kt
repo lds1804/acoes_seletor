@@ -5,10 +5,7 @@ import com.lynchscreener.domain.model.CompanyScoringInput
 import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.RawPeriod
 import com.lynchscreener.domain.model.SplitEvent
-import java.util.AbstractMap
-import java.util.AbstractSet
 import java.util.Arrays
-import java.util.Collections
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -831,39 +828,38 @@ object FundamentalMetricsCalculator {
     }
 
     private class CompactIntDoubleMap(
-        private val keys: IntArray,
-        private val vals: DoubleArray,
+        private val keyArr: IntArray,
+        private val valArr: DoubleArray,
         private val count: Int,
-    ) : AbstractMap<Int, Double>() {
+    ) : kotlin.collections.AbstractMap<Int, Double>() {
         override val size: Int get() = count
 
         override fun get(key: Int): Double? {
             for (i in 0 until count) {
-                if (keys[i] == key) return vals[i]
+                if (keyArr[i] == key) return valArr[i]
             }
             return null
         }
 
         override fun containsKey(key: Int): Boolean {
             for (i in 0 until count) {
-                if (keys[i] == key) return true
+                if (keyArr[i] == key) return true
             }
             return false
         }
 
         override val entries: Set<Map.Entry<Int, Double>>
-            get() = object : AbstractSet<Map.Entry<Int, Double>>() {
+            get() = object : kotlin.collections.AbstractSet<Map.Entry<Int, Double>>() {
                 override val size: Int get() = count
-                override fun iterator(): MutableIterator<MutableMap.MutableEntry<Int, Double>> =
-                    object : MutableIterator<MutableMap.MutableEntry<Int, Double>> {
+                override fun iterator(): Iterator<Map.Entry<Int, Double>> =
+                    object : Iterator<Map.Entry<Int, Double>> {
                         private var idx = 0
                         override fun hasNext(): Boolean = idx < count
-                        override fun next(): MutableMap.MutableEntry<Int, Double> {
+                        override fun next(): Map.Entry<Int, Double> {
                             if (idx >= count) throw NoSuchElementException()
                             val i = idx++
-                            return SimpleImmutableEntry(keys[i], vals[i])
+                            return java.util.AbstractMap.SimpleImmutableEntry(keyArr[i], valArr[i])
                         }
-                        override fun remove() = throw UnsupportedOperationException()
                     }
             }
     }

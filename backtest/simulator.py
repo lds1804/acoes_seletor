@@ -475,15 +475,15 @@ def run_full_simulation(
 
     window_by_date = dict(REBALANCE_SCHEDULE)
 
-    # Send ONE single batch to ONE JVM with `extraGrowthWindows: [4, 5, 6]`:
-    # Kotlin parses the 10-year dataset ONCE and evaluates all 4 growth windows in-memory (~1.5s)!
-    batch_requests: list[dict[str, Any]] = []
+    # Partition by market (BR and US in 2 parallel JVMs, each parsing its 10y JSON ONCE
+    # and running all 4 growth windows in-memory) so total audit finishes in < 10 seconds.
+    requests_by_mkt: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for mkt in MARKETS:
         for rdate, _ in REBALANCE_SCHEDULE:
             comps = grouped_inputs.get((mkt, rdate), [])
             if not comps:
                 continue
-            batch_requests.append(
+            requests_by_mkt[mkt].append(
                 {
                     "id": f"{mkt}|{rdate}",
                     "asOfDate": rdate,
@@ -494,7 +494,14 @@ def run_full_simulation(
                 }
             )
 
-    results_by_id, t_jvm = run_engine_batch(batch_requests, jar_path=jar_path)
+    t_jvm_0 = time.perf_counter()
+    results_by_id: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(run_engine_batch, reqs, jar_path) for reqs in requests_by_mkt.values()]
+        for fut in futs:
+            part_res, _ = fut.result()
+            results_by_id.update(part_res)
+    t_jvm = time.perf_counter() - t_jvm_0
 
     # Flatten results into Polars DataFrames (main w=7 and plateau w=4..7)
     main_rows: list[dict[str, Any]] = []

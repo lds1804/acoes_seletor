@@ -226,6 +226,9 @@ object FundamentalMetricsCalculator {
         var lastShare = Double.NaN
         var lastShareEnd = ""
         val target3yIdx = (nAnn - 4).coerceAtLeast(0)
+        // Only evaluate share-jump / basis-mismatch over the active recent 4-year window
+        // so ancient 6-10y-old EPS glitches do not permanently quarantine clean 5-year series.
+        val shareCheckStart = (nAnn - 4).coerceAtLeast(0)
 
         val annualHistory = LinkedHashMap<Int, Double>(nAnn)
 
@@ -239,15 +242,16 @@ object FundamentalMetricsCalculator {
                 if (yr != null) annualHistory[yr] = ni
             }
 
-            // Split-adjusted shares for symmetric jump, periodEnd vs diluted mismatch, & 3y dilution
+            // Split-adjusted shares for symmetric jump (active window), mismatch, & 3y dilution
             val splitFac = TtmReconstructor.cumulativeSplitFactorForPeriod(p, splits)
             val peSh = p.periodEndShares?.takeIf { it > 0.0 }
             val dilSh = p.dilutedShares?.takeIf { it > 0.0 }
-            if (peSh != null && dilSh != null) {
+            val inShareWindow = i >= shareCheckStart
+            if (inShareWindow && peSh != null && dilSh != null) {
                 val basisRatio = if (peSh >= dilSh) peSh / dilSh else dilSh / peSh
                 if (basisRatio >= 1.35) hasShareBasisMismatch = true
             }
-            if (peSh != null) {
+            if (inShareWindow && peSh != null) {
                 val adjPeSh = peSh * splitFac
                 if (!prevPeriodEndShares.isNaN()) {
                     val ratio = if (adjPeSh >= prevPeriodEndShares) adjPeSh / prevPeriodEndShares else prevPeriodEndShares / adjPeSh
@@ -261,13 +265,15 @@ object FundamentalMetricsCalculator {
             val rawSh = dilSh ?: peSh
             if (rawSh != null && rawSh > 0.0) {
                 val adjSh = rawSh * splitFac
-                if (!prevShares.isNaN()) {
-                    val ratio = if (adjSh >= prevShares) adjSh / prevShares else prevShares / adjSh
-                    val jump = ratio - 1.0
-                    if (jump > maxShareJump) maxShareJump = jump
-                    hasShareJump = true
+                if (inShareWindow) {
+                    if (!prevShares.isNaN()) {
+                        val ratio = if (adjSh >= prevShares) adjSh / prevShares else prevShares / adjSh
+                        val jump = ratio - 1.0
+                        if (jump > maxShareJump) maxShareJump = jump
+                        hasShareJump = true
+                    }
+                    prevShares = adjSh
                 }
-                prevShares = adjSh
                 if (i == target3yIdx || (baseShare3y.isNaN() && i >= target3yIdx)) {
                     baseShare3y = adjSh
                     baseShare3yEnd = p.periodEnd

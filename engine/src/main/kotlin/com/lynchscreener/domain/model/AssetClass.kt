@@ -14,7 +14,8 @@ package com.lynchscreener.domain.model
 enum class AssetClass {
     NON_FINANCIAL,
     FINANCIAL,
-    CYCLICAL;
+    CYCLICAL,
+    REIT;
 
     companion object {
         fun fromName(raw: String?): AssetClass =
@@ -58,10 +59,23 @@ object AssetClassClassifier {
         "agro", "fertiliz", "semiconductor",
     )
 
+    private val REIT_KEYWORDS = listOf(
+        "real estate", "reit", "exploração de imóveis", "exploracao de imoveis",
+        "shopping", "imobiliári", "imobiliari",
+    )
+
     fun classify(sector: String?, industry: String? = null): AssetClass {
+        if (isReit(sector, industry)) return AssetClass.REIT
         if (isFinancial(sector, industry)) return AssetClass.FINANCIAL
         if (isCyclical(sector, industry)) return AssetClass.CYCLICAL
         return AssetClass.NON_FINANCIAL
+    }
+
+    fun isReit(sector: String?, industry: String? = null): Boolean {
+        val s = sector?.lowercase().orEmpty()
+        val ind = industry?.lowercase().orEmpty()
+        if (s.isBlank() && ind.isBlank()) return false
+        return REIT_KEYWORDS.any { s.contains(it) || ind.contains(it) }
     }
 
     fun isFinancial(sector: String?, industry: String? = null): Boolean {

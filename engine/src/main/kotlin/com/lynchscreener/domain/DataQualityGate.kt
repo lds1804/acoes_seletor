@@ -73,7 +73,7 @@ object DataQualityGate {
         // -----------------------------------------------------------------
         // 2. Quality Warnings (scored with full visibility)
         // -----------------------------------------------------------------
-        if (input.assetClass != AssetClass.FINANCIAL) {
+        if (input.assetClass != AssetClass.FINANCIAL && input.assetClass != AssetClass.REIT) {
             val cc = metrics.cashConversion3y
             if (cc != null && cc < LOW_CASH_CONVERSION_THRESHOLD) {
                 flags.add(QualityFlag.LOW_CASH_CONVERSION)
@@ -117,16 +117,7 @@ object DataQualityGate {
         input: CompanyScoringInput,
         m: FundamentalMetricsCalculator.ComputedMetrics,
     ): Boolean {
-        // Check 1: computed P/L vs P/VP / ROE
-        val pe = m.pe
-        val pb = m.pb
-        val roe = m.roe
-        if (pe != null && pe > 0.0 && pb != null && pb > 0.0 && roe != null && roe > 0.0) {
-            val impliedPe = pb / roe
-            if (abs(pe - impliedPe) / pe > MAX_IDENTITY_DEVIATION) return true
-        }
-
-        // Check 2: externally supplied snapshot multiples (e.g., mismatched price/share basis)
+        // Check 1: externally supplied snapshot multiples (e.g., mismatched price/share basis)
         val snap = input.snapshot
         val rPe = snap.reportedPe
         val rPb = snap.reportedPb
@@ -136,7 +127,7 @@ object DataQualityGate {
             if (abs(rPe - implied) / rPe > MAX_IDENTITY_DEVIATION) return true
         }
 
-        // Check 3: explicit marketCap vs price * periodEndShares / unitDivisor divergence (>15%)
+        // Check 2: explicit marketCap vs price * periodEndShares / unitDivisor divergence (>15%)
         val snapMc = snap.marketCap
         val price = m.price
         val shares = m.effectiveShares

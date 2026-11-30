@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.Reader
 import java.nio.charset.StandardCharsets
+import kotlin.math.abs
 
 /**
  * Zero-OOM streaming parser for SEC EDGAR `companyfacts/CIK{cik10}.json`.
@@ -43,6 +44,13 @@ object SecEdgarStreamParser {
         "InterestIncomeExpenseNet",
     )
     private val EBIT_TAGS = listOf("OperatingIncomeLoss")
+    private val INTEREST_EXPENSE_TAGS = listOf(
+        "InterestExpense",
+        "InterestExpenseDebt",
+        "InterestAndDebtExpense",
+    )
+    private val GROSS_PROFIT_TAGS = listOf("GrossProfit")
+    private val OPEX_TAGS = listOf("OperatingExpenses")
     private val NET_INCOME_TAGS = listOf(
         "NetIncomeLoss",
         "NetIncomeLossAvailableToCommonStockholdersBasic",
@@ -93,6 +101,9 @@ object SecEdgarStreamParser {
     private val WANTED_TAGS: Set<String> = buildSet {
         addAll(REVENUE_TAGS)
         addAll(EBIT_TAGS)
+        addAll(INTEREST_EXPENSE_TAGS)
+        addAll(GROSS_PROFIT_TAGS)
+        addAll(OPEX_TAGS)
         addAll(NET_INCOME_TAGS)
         addAll(OCF_TAGS)
         addAll(CAPEX_TAGS)
@@ -354,6 +365,9 @@ object SecEdgarStreamParser {
         // Pre-resolve annual series per concept (ordered fallback chain, newest filingDate wins)
         val annRev = resolveFlowSeries(tagFacts, REVENUE_TAGS, isAnnual = true)
         val annEbit = resolveFlowSeries(tagFacts, EBIT_TAGS, isAnnual = true)
+        val annInt = resolveFlowSeries(tagFacts, INTEREST_EXPENSE_TAGS, isAnnual = true)
+        val annGp = resolveFlowSeries(tagFacts, GROSS_PROFIT_TAGS, isAnnual = true)
+        val annOpex = resolveFlowSeries(tagFacts, OPEX_TAGS, isAnnual = true)
         val annNi = resolveFlowSeries(tagFacts, NET_INCOME_TAGS, isAnnual = true)
         val annOcf = resolveFlowSeries(tagFacts, OCF_TAGS, isAnnual = true)
         val annCapex = resolveFlowSeries(tagFacts, CAPEX_TAGS, isAnnual = true)
@@ -380,7 +394,7 @@ object SecEdgarStreamParser {
                     filingVersion = anchor.accn,
                     accountingBasis = "CON",
                     revenue = annRev[end]?.value,
-                    ebit = annEbit[end]?.value,
+                    ebit = deriveEbit(annEbit[end]?.value, annPretax[end]?.value, annInt[end]?.value, annGp[end]?.value, annOpex[end]?.value),
                     netIncome = annNi[end]?.value,
                     operatingCashFlow = annOcf[end]?.value,
                     capex = annCapex[end]?.value,
@@ -402,6 +416,9 @@ object SecEdgarStreamParser {
         // Quarterly series: income lines prefer isolated ~90d, cash-flow lines also de-cumulate YTD
         val qRev = resolveQuarterFlowSeries(tagFacts, REVENUE_TAGS)
         val qEbit = resolveQuarterFlowSeries(tagFacts, EBIT_TAGS)
+        val qInt = resolveQuarterFlowSeries(tagFacts, INTEREST_EXPENSE_TAGS)
+        val qGp = resolveQuarterFlowSeries(tagFacts, GROSS_PROFIT_TAGS)
+        val qOpex = resolveQuarterFlowSeries(tagFacts, OPEX_TAGS)
         val qNi = resolveQuarterFlowSeries(tagFacts, NET_INCOME_TAGS)
         val qOcf = resolveQuarterFlowSeries(tagFacts, OCF_TAGS)
         val qCapex = resolveQuarterFlowSeries(tagFacts, CAPEX_TAGS)
@@ -428,7 +445,7 @@ object SecEdgarStreamParser {
                     filingVersion = anchor.accn,
                     accountingBasis = "CON",
                     revenue = qRev[end]?.value,
-                    ebit = qEbit[end]?.value,
+                    ebit = deriveEbit(qEbit[end]?.value, qPretax[end]?.value, qInt[end]?.value, qGp[end]?.value, qOpex[end]?.value),
                     netIncome = qNi[end]?.value,
                     operatingCashFlow = qOcf[end]?.value,
                     capex = qCapex[end]?.value,
@@ -448,6 +465,26 @@ object SecEdgarStreamParser {
         }
 
         return result
+    }
+
+    /**
+     * Derives EBIT with clean accounting fallbacks when SEC filers omit `OperatingIncomeLoss`:
+     *  1. Reported `OperatingIncomeLoss`
+     *  2. `PretaxIncome + abs(InterestExpense)`
+     *  3. `GrossProfit - OperatingExpenses`
+     *  4. `PretaxIncome` (when neither OperatingIncomeLoss nor InterestExpense is reported)
+     */
+    private fun deriveEbit(
+        reportedEbit: Double?,
+        pretaxIncome: Double?,
+        interestExpense: Double?,
+        grossProfit: Double?,
+        opex: Double?,
+    ): Double? {
+        if (reportedEbit != null) return reportedEbit
+        if (pretaxIncome != null && interestExpense != null) return pretaxIncome + abs(interestExpense)
+        if (grossProfit != null && opex != null) return grossProfit - abs(opex)
+        return pretaxIncome
     }
 
     private fun collectDistinctEnds(

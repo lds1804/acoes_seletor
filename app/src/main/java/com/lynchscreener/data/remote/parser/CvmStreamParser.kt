@@ -202,7 +202,7 @@ object CvmStreamParser {
             val isChild = ctrl != null && ctrlCode != null && botCode != null &&
                 ctrlCode.substringBeforeLast('.') == botCode
             return when {
-                isChild -> ctrl
+                isChild && (ctrl != 0.0 || bot == 0.0) -> ctrl
                 ctrl != null && bot == null -> ctrl
                 else -> bot
             }
@@ -493,7 +493,7 @@ object CvmStreamParser {
                 acc.operatingCashFlow = value
                 return
             }
-            if (code.startsWith("6.02.") && isCapexDescription(desc)) {
+            if (code.startsWith("6.02.") && isCapexDescription(desc, value)) {
                 acc.capexByCode[code] = value
                 return
             }
@@ -534,33 +534,62 @@ object CvmStreamParser {
         equity: Double?,
         netIncome: Double?,
         dreEps: Double?,
+        isItr: Boolean = false,
     ): Double? {
+        val epsAnchor = if (netIncome != null && dreEps != null && dreEps != 0.0 && (netIncome * dreEps) > 0.0) {
+            abs(netIncome / dreEps).takeIf { it.isFinite() && it > 0.0 }
+        } else {
+            null
+        }
         if (rawCapitalShares != null && rawCapitalShares > 0.0) {
+            // If audited DRE 3.99 EPS anchor exists, use it to detect exact 1000x scale unambiguously
+            if (epsAnchor != null) {
+                val ratio = epsAnchor / rawCapitalShares
+                if (ratio in 500.0..2000.0) return rawCapitalShares * 1000.0
+                if (ratio in 0.5..2.0) return rawCapitalShares
+            }
             val eqPerShare = if (equity != null && equity > 0.0) equity / rawCapitalShares else 0.0
-            val revPerShare = if (revenue != null && revenue > 0.0) revenue / rawCapitalShares else 0.0
+            val annRev = if (revenue != null && revenue > 0.0) (if (isItr) revenue * 4.0 else revenue) else 0.0
+            val revPerShare = if (annRev > 0.0) annRev / rawCapitalShares else 0.0
             return if (eqPerShare > 500.0 || revPerShare > 1000.0) {
                 rawCapitalShares * 1000.0
             } else {
                 rawCapitalShares
             }
         }
-        if (netIncome != null && dreEps != null && dreEps != 0.0 && (netIncome * dreEps) > 0.0) {
-            val derived = abs(netIncome / dreEps)
-            if (derived.isFinite() && derived > 0.0) return derived
-        }
-        return null
+        return epsAnchor
     }
 
-    private fun isCapexDescription(desc: String): Boolean {
-        if (desc.contains("venda") || desc.contains("alienação") || desc.contains("alienacao") || desc.contains("recebimento")) {
+    private fun isCapexDescription(desc: String, value: Double = -1.0): Boolean {
+        if (desc.contains("venda") || desc.contains("alienação") || desc.contains("alienacao") ||
+            desc.contains("recebimento") || desc.contains("resgate") || desc.contains("baixa")
+        ) {
             return false
         }
-        val isAcquisition = desc.contains("aquisição") || desc.contains("aquisicao") ||
+        val isFixedOrIntangible = desc.contains("imobilizado") || desc.contains("intangível") ||
+            desc.contains("intangivel") || desc.contains("ativo fixo") || desc.contains("propriedade") ||
+            desc.contains("direito de uso") || desc.contains("capex")
+        if (!isFixedOrIntangible) return false
+        val isAcquisition = desc.contains("aquisiç") || desc.contains("aquisic") ||
             desc.contains("compra") || desc.contains("adiç") || desc.contains("adic") ||
-            desc.contains("investimento em") || desc.contains("capex")
-        val isFixedOrIntangible = desc.contains("imobilizado") || desc.contains("intangível") || desc.contains("intangivel")
-        return isAcquisition && isFixedOrIntangible
+            desc.contains("investiment") || desc.contains("capex") ||
+            desc.contains("aplicaç") || desc.contains("aplicac") ||
+            desc.contains("pagamento") || desc.contains("desembolso")
+        if (isAcquisition) return true
+        // Bare lines like WEGE3's "Imobilizado" / "Intangível" with negative cash outflow
+        return value < 0.0 && desc.trim() in BARE_CAPEX_DESCRIPTIONS
     }
+
+    private val BARE_CAPEX_DESCRIPTIONS = setOf(
+        "imobilizado",
+        "intangível",
+        "intangivel",
+        "ativo imobilizado",
+        "ativo intangível",
+        "ativo intangivel",
+        "imobilizado e intangível",
+        "imobilizado e intangivel",
+    )
 
     private fun isDividendDescription(desc: String): Boolean {
         if (desc.contains("recebido")) return false
@@ -736,6 +765,7 @@ object CvmStreamParser {
                     equity = eq,
                     netIncome = ni,
                     dreEps = f.dreEps,
+                    isItr = true,
                 )
                 val filing = maxOf(f.filingDate, b?.filingDate.orEmpty()).ifBlank { end }
                 val capexVal = dfc?.second ?: f.resolvedCapex()

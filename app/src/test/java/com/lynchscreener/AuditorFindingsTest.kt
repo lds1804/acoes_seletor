@@ -251,4 +251,122 @@ class AuditorFindingsTest {
         val medianMs = times[2]
         assertTrue("Expected 1,000-asset median < 20 ms, got $medianMs ms ($times)", medianMs < 20.0)
     }
+
+    // ---------------------------------------------------------------------
+    // Hostile Audit Round 2 — Independent Verification Findings
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun audit2_01_cvmStreamParser_zeroControllersLineMustNotOverwriteRealConsolidatedNetIncome() {
+        val csv = buildString {
+            appendLine("CNPJ_CIA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;DT_RECEB;VERSAO;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA")
+            appendLine("43.776.517/0001-80;ÚLTIMO;2024-01-01;2024-12-31;2025-03-20;1;MIL;3.01;Receita de Venda de Bens e/ou Serviços;36145477")
+            appendLine("43.776.517/0001-80;ÚLTIMO;2024-01-01;2024-12-31;2025-03-20;1;MIL;3.05;Resultado Antes do Resultado Financeiro e dos Tributos;15510460")
+            appendLine("43.776.517/0001-80;ÚLTIMO;2024-01-01;2024-12-31;2025-03-20;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;9579563")
+            appendLine("43.776.517/0001-80;ÚLTIMO;2024-01-01;2024-12-31;2025-03-20;1;MIL;3.11.01;Atribuído a Sócios da Empresa Controladora;0")
+        }
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("dfp_cia_aberta_DRE_con_2024.csv"))
+            zos.write(csv.toByteArray(StandardCharsets.ISO_8859_1))
+            zos.closeEntry()
+        }
+        val targets = mapOf("43.776.517/0001-80" to CvmStreamParser.TargetIssuer(listOf("SBSP3"), AssetClass.NON_FINANCIAL))
+        val parsed = CvmStreamParser.parseStatementZipStream(ByteArrayInputStream(baos.toByteArray()), targets, isItr = false)
+        assertEquals(1, parsed.size)
+        assertEquals(
+            "Zero placeholder in 3.11.01 must NOT overwrite real 3.11 consolidated net income (9.58B) with 0.0",
+            9_579_563_000.0,
+            parsed[0].netIncome ?: 0.0,
+            1.0,
+        )
+    }
+
+    @Test
+    fun audit2_02_dataQualityGate_ancientPreWindowShareJumpMustNotQuarantineClean5YearSeries() {
+        // ITUB4 pattern: 2019 EPS glitch (9.78M) followed by 5 clean annuals (2020-2024: ~9.76B)
+        val periods = listOf(
+            RawPeriod("2018-12-31", PeriodType.ANNUAL, "2018-01-01", "2019-02-19", revenue = 1e11, netIncome = 2.5e10, shareholdersEquity = 1.3e11, periodEndShares = 9.76e9, dilutedShares = 9.76e9),
+            RawPeriod("2019-12-31", PeriodType.ANNUAL, "2019-01-01", "2020-02-10", revenue = 1.1e11, netIncome = 2.7e10, shareholdersEquity = 1.4e11, periodEndShares = 9.78e6, dilutedShares = 9.78e6),
+            RawPeriod("2020-12-31", PeriodType.ANNUAL, "2020-01-01", "2021-02-25", revenue = 1.1e11, netIncome = 1.9e10, shareholdersEquity = 1.5e11, periodEndShares = 9.76e9, dilutedShares = 9.76e9),
+            RawPeriod("2021-12-31", PeriodType.ANNUAL, "2021-01-01", "2022-02-10", revenue = 1.2e11, netIncome = 2.6e10, shareholdersEquity = 1.6e11, periodEndShares = 9.78e9, dilutedShares = 9.78e9),
+            RawPeriod("2022-12-31", PeriodType.ANNUAL, "2022-01-01", "2023-02-07", revenue = 1.3e11, netIncome = 3.0e10, shareholdersEquity = 1.7e11, periodEndShares = 9.80e9, dilutedShares = 9.80e9),
+            RawPeriod("2023-12-31", PeriodType.ANNUAL, "2023-01-01", "2024-02-05", revenue = 1.4e11, netIncome = 3.5e10, shareholdersEquity = 1.8e11, periodEndShares = 9.80e9, dilutedShares = 9.80e9),
+            RawPeriod("2024-12-31", PeriodType.ANNUAL, "2024-01-01", "2025-02-05", revenue = 1.5e11, netIncome = 4.1e10, shareholdersEquity = 1.9e11, periodEndShares = 9.75e9, dilutedShares = 9.75e9),
+        )
+        val input = CompanyScoringInput(
+            ticker = "ITUB4",
+            market = Market.BR,
+            sector = "Bancos",
+            assetClass = AssetClass.FINANCIAL,
+            periods = periods,
+            snapshot = MarketSnapshot(price = 35.0),
+        )
+        val gate = DataQualityGate.evaluate(input, FundamentalMetricsCalculator.compute(input, asOfDate = "2025-04-30"))
+        assertNotEquals(
+            "An ancient 2019 share-count glitch must NOT permanently quarantine 5 clean consecutive annuals (2020-2024)",
+            QualityStatus.QUARANTINED,
+            gate.status,
+        )
+    }
+
+    @Test
+    fun audit2_03_assetClassClassifier_reitsMustNotBeScoredAsOrdinaryNonFinancials() {
+        val ac = AssetClassClassifier.classify(sector = "Real Estate", industry = "REITs")
+        assertNotEquals(
+            "REITs must not be classified as ordinary NON_FINANCIAL (where EV/EBIT and ROIC distort valuation)",
+            AssetClass.NON_FINANCIAL,
+            ac,
+        )
+    }
+
+    @Test
+    fun audit2_04_cvmStreamParser_itrQuarterlyRevenueMustNotBreak1000xShareNormalization() {
+        // Issuer reports shares in thousands (100_000 -> 100M real shares), annual revenue = 200M (R$ 2/sh -> 2000/ksh),
+        // quarterly revenue = 50M (R$ 0.50/sh -> 500/ksh < 1000 threshold!), equity = 40M (400/ksh < 500 threshold!).
+        // DFP multiplies by 1000 -> 100M shares; ITR does NOT -> 100k shares (1000x mismatch!).
+        val dfpDre = """
+            CNPJ_CIA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;DT_RECEB;VERSAO;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            12.345.678/0001-99;ÚLTIMO;2024-01-01;2024-12-31;2025-03-01;1;MIL;3.01;Receita;200000
+            12.345.678/0001-99;ÚLTIMO;2024-01-01;2024-12-31;2025-03-01;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;20000
+        """.trimIndent()
+        val itrDre = """
+            CNPJ_CIA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;DT_RECEB;VERSAO;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            12.345.678/0001-99;ÚLTIMO;2025-01-01;2025-03-31;2025-05-01;1;MIL;3.01;Receita;50000
+            12.345.678/0001-99;ÚLTIMO;2025-01-01;2025-03-31;2025-05-01;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;5000
+        """.trimIndent()
+        val capDfp = "CNPJ_CIA;DT_REFER;QT_ACAO_TOTAL_CAP_INTEGRAL;QT_ACAO_TOTAL_TESOURARIA\n12.345.678/0001-99;2024-12-31;100000;0\n"
+        val capItr = "CNPJ_CIA;DT_REFER;QT_ACAO_TOTAL_CAP_INTEGRAL;QT_ACAO_TOTAL_TESOURARIA\n12.345.678/0001-99;2025-03-31;100000;0\n"
+
+        fun makeZip(entries: Map<String, String>): ByteArray {
+            val out = ByteArrayOutputStream()
+            ZipOutputStream(out).use { zos ->
+                for ((k, v) in entries) {
+                    zos.putNextEntry(ZipEntry(k))
+                    zos.write(v.toByteArray(StandardCharsets.ISO_8859_1))
+                    zos.closeEntry()
+                }
+            }
+            return out.toByteArray()
+        }
+
+        val targets = mapOf("12.345.678/0001-99" to CvmStreamParser.TargetIssuer(listOf("DEMO3"), AssetClass.NON_FINANCIAL))
+        val dfp = CvmStreamParser.parseStatementZipStream(
+            ByteArrayInputStream(makeZip(mapOf("dfp_cia_aberta_DRE_con_2024.csv" to dfpDre, "dfp_cia_aberta_composicao_capital_2024.csv" to capDfp))),
+            targets,
+            isItr = false,
+        ).single()
+        val itr = CvmStreamParser.parseStatementZipStream(
+            ByteArrayInputStream(makeZip(mapOf("itr_cia_aberta_DRE_con_2025.csv" to itrDre, "itr_cia_aberta_composicao_capital_2025.csv" to capItr))),
+            targets,
+            isItr = true,
+        ).single()
+
+        assertEquals(
+            "DFP (${dfp.periodEndShares}) and ITR (${itr.periodEndShares}) must normalize composicao_capital consistently (not 1000x apart!)",
+            dfp.periodEndShares!!,
+            itr.periodEndShares!!,
+            1.0,
+        )
+    }
 }

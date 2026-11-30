@@ -242,7 +242,7 @@ object CrossSectionalScorer {
 
             valArr[i] = when (ac) {
                 AssetClass.NON_FINANCIAL -> avg3(pEvEbit[i], pFcfYield[i], pPegy[i])
-                AssetClass.FINANCIAL -> avg3(pPbAdjRoe[i], pPe[i], pDy[i])
+                AssetClass.FINANCIAL, AssetClass.REIT -> avg3(pPbAdjRoe[i], pPe[i], pDy[i])
                 AssetClass.CYCLICAL -> avg2(pEvNormEbit[i], pPeNorm[i])
             }
 
@@ -250,21 +250,27 @@ object CrossSectionalScorer {
                 AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> {
                     val r1 = if (m.isCapitalNegativeCompounder) CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE else pRoic[i]
                     val r2 = if (m.isCapitalNegativeCompounder) CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE else pRoic3y[i]
-                    avg2(r1, r2)
+                    val roicPillar = avg2(r1, r2)
+                    // Fallback to ROE (with conservative neutral shrinkage) when ROIC is unavailable
+                    // so companies without OperatingIncomeLoss or debt tags do not silently drop to 0/25 pts.
+                    if (!roicPillar.isNaN()) roicPillar else {
+                        val roeFallback = avg2(pRoe[i], pRoe3y[i])
+                        if (!roeFallback.isNaN()) (roeFallback + 50.0) * 0.5 else Double.NaN
+                    }
                 }
-                AssetClass.FINANCIAL -> avg3(pRoe[i], pRoe3y[i], pRoeStd[i])
+                AssetClass.FINANCIAL, AssetClass.REIT -> avg3(pRoe[i], pRoe3y[i], pRoeStd[i])
             }
 
             growArr[i] = when (ac) {
                 AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> avg3(pGrowth[i], pRevYoY[i], pMarginDelta[i])
-                AssetClass.FINANCIAL ->
+                AssetClass.FINANCIAL, AssetClass.REIT ->
                     if (!pRevYoY[i].isNaN()) avg3(pGrowth[i], pEarnYoY[i], pRevYoY[i])
                     else avg2(pGrowth[i], pEarnYoY[i])
             }
 
             qualArr[i] = when (ac) {
                 AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> avg3(pCashConv[i], pDilution[i], pNetDebtEbit[i])
-                AssetClass.FINANCIAL -> avg3(pProfitConsist[i], pEarnVol[i], pPayoutCoh[i])
+                AssetClass.FINANCIAL, AssetClass.REIT -> avg3(pProfitConsist[i], pEarnVol[i], pPayoutCoh[i])
             }
 
             covArr[i] = if (expectedMetrics > 0) availableMetrics.toDouble() / expectedMetrics.toDouble() else 0.0
@@ -296,10 +302,12 @@ object CrossSectionalScorer {
             val qualPct = qualArr[i]
             val coverage = covArr[i]
 
-            val valPts = if (valPct.isNaN()) 0.0 else (valPct / 100.0) * PILLAR_WEIGHT
-            val profPts = if (profPct.isNaN()) 0.0 else (profPct / 100.0) * PILLAR_WEIGHT
-            val growPts = if (growPct.isNaN()) 0.0 else (growPct / 100.0) * PILLAR_WEIGHT
-            val qualPts = if (qualPct.isNaN()) 0.0 else (qualPct / 100.0) * PILLAR_WEIGHT
+            // Neutral prior (50th percentile = 12.5 pts) when a whole pillar is unavailable,
+            // instead of silently punishing with 0/25 pts (coverage cap still guards incomplete data).
+            val valPts = ((if (valPct.isNaN()) 50.0 else valPct) / 100.0) * PILLAR_WEIGHT
+            val profPts = ((if (profPct.isNaN()) 50.0 else profPct) / 100.0) * PILLAR_WEIGHT
+            val growPts = ((if (growPct.isNaN()) 50.0 else growPct) / 100.0) * PILLAR_WEIGHT
+            val qualPts = ((if (qualPct.isNaN()) 50.0 else qualPct) / 100.0) * PILLAR_WEIGHT
 
             val baseInt = valPts.roundToInt() + profPts.roundToInt() + growPts.roundToInt() + qualPts.roundToInt()
             val lossMaking = m.ttmNetIncome != null && m.ttmNetIncome <= 0.0
@@ -332,7 +340,7 @@ object CrossSectionalScorer {
                     maxPoints = PILLAR_WEIGHT,
                     rationale = pillarRationale(valBoxed, when (ac) {
                         AssetClass.NON_FINANCIAL -> "EV/EBIT, AdjFCF Yield e PEGY"
-                        AssetClass.FINANCIAL -> "P/VP ajustado ao ROE, P/L e DY"
+                        AssetClass.FINANCIAL, AssetClass.REIT -> "P/VP ajustado ao ROE, P/L e DY"
                         AssetClass.CYCLICAL -> "EV/EBIT e P/L normalizados pelo ciclo"
                     }),
                 ),

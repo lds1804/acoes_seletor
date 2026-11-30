@@ -223,6 +223,19 @@ ttm_divs AS (
      AND d.ex_date > r.rebalance_date - INTERVAL 365 DAY
      AND d.amount > 0
     GROUP BY r.rebalance_date, d.ticker
+),
+liq_60d AS (
+    SELECT
+        r.rebalance_date,
+        px.ticker,
+        AVG(px.close * px.volume) AS avg_daily_fin_vol_60d
+    FROM rebalance_dates r
+    JOIN raw_prices px
+      ON px.trade_date <= r.rebalance_date
+     AND px.trade_date > r.rebalance_date - INTERVAL 90 DAY
+     AND px.close > 0
+     AND px.volume IS NOT NULL
+    GROUP BY r.rebalance_date, px.ticker
 )
 SELECT
     lp.rebalance_date,
@@ -238,7 +251,8 @@ SELECT
         THEN td.ttm_split_adj_dividends / lp.split_adj_close
         ELSE NULL
     END AS dividend_yield_ttm,
-    lp.volume
+    lp.volume,
+    lq.avg_daily_fin_vol_60d
 FROM latest_px lp
 LEFT JOIN future_splits fs
   ON fs.rebalance_date = lp.rebalance_date
@@ -246,6 +260,9 @@ LEFT JOIN future_splits fs
 LEFT JOIN ttm_divs td
   ON td.rebalance_date = lp.rebalance_date
  AND td.ticker = lp.ticker
+LEFT JOIN liq_60d lq
+  ON lq.rebalance_date = lp.rebalance_date
+ AND lq.ticker = lp.ticker
 WHERE lp.rn = 1;
 
 -- Forward 12m and 24m Total Return computed strictly from adj_close (splits + dividends).

@@ -35,6 +35,7 @@ BENCHMARK_BY_MARKET = {
 }
 PLATEAU_WINDOWS = (4, 5, 6, 7)
 PLATEAU_TOP_NS = (10, 20, 30)
+MIN_DAILY_FIN_VOL = 1_000_000.0  # Investability floor: >= 1M/day in local currency (BRL or USD), 60d avg PIT
 
 
 def _clean_float(v: Any) -> float | None:
@@ -205,11 +206,14 @@ def load_outcomes_and_benchmarks(con: duckdb.DuckDBPyConnection) -> tuple[pl.Dat
     """Load forward Total Returns, Operational Blowups, Survivorship Coverage, and Benchmarks."""
     ret_rows = con.execute(
         """
-        SELECT CAST(rebalance_date AS VARCHAR) AS rebalance_date,
-               ticker, market, return_12m, return_24m,
-               CAST(entry_date AS VARCHAR) AS entry_date,
-               entry_adj_close, exit_12m_adj_close
-        FROM v_forward_total_returns
+        SELECT CAST(r.rebalance_date AS VARCHAR) AS rebalance_date,
+               r.ticker, r.market, r.return_12m, r.return_24m,
+               CAST(r.entry_date AS VARCHAR) AS entry_date,
+               r.entry_adj_close, r.exit_12m_adj_close,
+               s.avg_daily_fin_vol_60d
+        FROM v_forward_total_returns r
+        LEFT JOIN v_pit_market_snapshots s
+          ON s.rebalance_date = r.rebalance_date AND s.ticker = r.ticker
         """
     ).fetchall()
     ret_df = pl.DataFrame(
@@ -223,6 +227,7 @@ def load_outcomes_and_benchmarks(con: duckdb.DuckDBPyConnection) -> tuple[pl.Dat
             "entry_date": pl.Utf8,
             "entry_adj_close": pl.Float64,
             "exit_12m_adj_close": pl.Float64,
+            "avg_daily_fin_vol_60d": pl.Float64,
         },
         orient="row",
     )
@@ -611,7 +616,7 @@ def run_full_simulation(
     }
     plateau_df = pl.DataFrame(plateau_rows, schema=plateau_schema)
     plateau_df = plateau_df.join(
-        ret_df.select(["rebalance_date", "ticker", "market", "return_12m", "return_24m"]),
+        ret_df.select(["rebalance_date", "ticker", "market", "return_12m", "return_24m", "avg_daily_fin_vol_60d"]),
         on=["rebalance_date", "ticker", "market"],
         how="left",
     )
@@ -621,17 +626,20 @@ def run_full_simulation(
         how="left",
     )
 
-    # STRICT QUARANTINE GUARD:
-    # Candidate v7 pool MUST exclude QUARANTINED assets completely!
-    # Baseline v6 pool uses every stock with valid entry price and non-null baseline score > 0
-    # (Baseline v6 has NO DataQualityGate — that is part of what we are testing!).
-    cand_pool = main_df.filter(
-        (pl.col("quality_status") != "QUARANTINED") & pl.col("entry_adj_close").is_not_null()
+    # STRICT QUARANTINE + INVESTABLE LIQUIDITY GUARD:
+    # Both Candidate v7 and Baseline v6 are evaluated on the EXACT same investable liquidity
+    # universe (`avg_daily_fin_vol_60d >= 1M` in local currency, strictly PIT <= rebalance_date).
+    # Candidate v7 ALSO strictly excludes all QUARANTINED assets.
+    investable_mask = (
+        pl.col("entry_adj_close").is_not_null()
+        & pl.col("avg_daily_fin_vol_60d").is_not_null()
+        & (pl.col("avg_daily_fin_vol_60d") >= MIN_DAILY_FIN_VOL)
     )
+    cand_pool = main_df.filter((pl.col("quality_status") != "QUARANTINED") & investable_mask)
     base_pool = main_df.filter(
         pl.col("score_v6").is_not_null()
         & (pl.col("score_v6") > 0)
-        & pl.col("entry_adj_close").is_not_null()
+        & investable_mask
     )
 
     # Compute all 5 mandatory verdicts
@@ -750,6 +758,8 @@ def run_full_simulation(
             (pl.col("market") == mkt)
             & (pl.col("quality_status") != "QUARANTINED")
             & pl.col("return_12m").is_not_null()
+            & pl.col("avg_daily_fin_vol_60d").is_not_null()
+            & (pl.col("avg_daily_fin_vol_60d") >= MIN_DAILY_FIN_VOL)
         )
         for gw in PLATEAU_WINDOWS:
             sub_gw = m_plat.filter(pl.col("growth_window") == gw)

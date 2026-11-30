@@ -45,6 +45,9 @@ object CrossSectionalScorer {
     const val SECTOR_SHRINKAGE_K = 8.0
     const val CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE = 95.0
     const val LOSS_MAKING_SCORE_CAP = 35
+    const val INCOMPLETE_DATA_SCORE_CAP = 68
+    const val MIN_FULL_SCORE_COVERAGE = 0.70
+    const val MISSING_METRIC_PRIOR_WEIGHT = 0.5
     const val LEVERED_BUYBACK_DEBT_LIMIT = 2.5
     const val WINSOR_LOW_Q = 0.02
     const val WINSOR_HIGH_Q = 0.98
@@ -209,7 +212,11 @@ object CrossSectionalScorer {
                 if (!a.isNaN()) { s += a; c++ }
                 if (!b.isNaN()) { s += b; c++ }
                 availableMetrics += c
-                return if (c > 0) s / c else Double.NaN
+                if (c == 0) return Double.NaN
+                val missing = 2 - c
+                if (missing == 0) return s / 2.0
+                val priorW = missing * MISSING_METRIC_PRIOR_WEIGHT
+                return (s + priorW * 50.0) / (c + priorW)
             }
 
             fun avg3(a: Double, b: Double, cVal: Double): Double {
@@ -220,7 +227,11 @@ object CrossSectionalScorer {
                 if (!b.isNaN()) { s += b; c++ }
                 if (!cVal.isNaN()) { s += cVal; c++ }
                 availableMetrics += c
-                return if (c > 0) s / c else Double.NaN
+                if (c == 0) return Double.NaN
+                val missing = 3 - c
+                if (missing == 0) return s / 3.0
+                val priorW = missing * MISSING_METRIC_PRIOR_WEIGHT
+                return (s + priorW * 50.0) / (c + priorW)
             }
 
             val valPct = when (ac) {
@@ -259,11 +270,18 @@ object CrossSectionalScorer {
 
             val baseInt = valPts.roundToInt() + profPts.roundToInt() + growPts.roundToInt() + qualPts.roundToInt()
             val lossMaking = m.ttmNetIncome != null && m.ttmNetIncome <= 0.0
-            val finalScore = if (lossMaking) {
-                minOf(baseInt, LOSS_MAKING_SCORE_CAP).coerceIn(0, 100)
-            } else {
-                baseInt.coerceIn(0, 100)
+            val hasIncompleteAccounting =
+                QualityFlag.MISSING_CASHFLOW_DATA in r.gate.flags ||
+                    QualityFlag.MISSING_DEBT_DATA in r.gate.flags ||
+                    coverage < MIN_FULL_SCORE_COVERAGE
+            var cappedScore = baseInt
+            if (lossMaking) {
+                cappedScore = minOf(cappedScore, LOSS_MAKING_SCORE_CAP)
             }
+            if (hasIncompleteAccounting) {
+                cappedScore = minOf(cappedScore, INCOMPLETE_DATA_SCORE_CAP)
+            }
+            val finalScore = cappedScore.coerceIn(0, 100)
 
             val valBoxed = if (valPct.isNaN()) null else valPct
             val profBoxed = if (profPct.isNaN()) null else profPct
@@ -324,13 +342,20 @@ object CrossSectionalScorer {
                 ),
             )
             if (finalScore != baseInt) {
+                val capKey = if (lossMaking) "LOSS_CAP" else "QUALITY_CAP"
+                val capLabel = if (lossMaking) "Ajuste prejuízo TTM" else "Teto dados incompletos"
+                val capRationale = if (lossMaking) {
+                    "Lucro TTM não-positivo limita a nota a $LOSS_MAKING_SCORE_CAP."
+                } else {
+                    "Cobertura contábil parcial (DFC/dívida ausente ou cobertura < 70%) limita a nota a $INCOMPLETE_DATA_SCORE_CAP."
+                }
                 comps.add(
                     ScoreComponent(
-                        key = "LOSS_CAP",
-                        label = "Ajuste prejuízo TTM",
+                        key = capKey,
+                        label = capLabel,
                         points = (finalScore - baseInt).toDouble(),
                         maxPoints = 0.0,
-                        rationale = "Lucro TTM não-positivo limita a nota a $LOSS_MAKING_SCORE_CAP.",
+                        rationale = capRationale,
                     ),
                 )
             }

@@ -54,6 +54,7 @@ object CrossSectionalScorer {
     const val SECTOR_SHRINKAGE_K = 8.0
     const val CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE = 95.0
     const val LOSS_MAKING_SCORE_CAP = 35
+    const val LEVERED_BUYBACK_DEBT_LIMIT = 2.5
     const val WINSOR_LOW_Q = 0.02
     const val WINSOR_HIGH_Q = 0.98
 
@@ -156,7 +157,12 @@ object CrossSectionalScorer {
         val pMarginDelta = buildMetricPool(eligible, lowerIsBetter = false) { it.metrics.marginDeltaYoY }
 
         val pCashConv = buildMetricPool(eligible, lowerIsBetter = false) { it.metrics.cashConversion3y }
-        val pDilution = buildMetricPool(eligible, lowerIsBetter = true) { it.metrics.shareDilution3y }
+        // Debt-funded share buybacks (NetDebt/EBIT > 2.5x) must NOT earn capital-discipline credit.
+        val pDilution = buildMetricPool(eligible, lowerIsBetter = true) { row ->
+            val dil = row.metrics.shareDilution3y ?: return@buildMetricPool null
+            val lev = row.metrics.netDebtToEbit
+            if (dil < 0.0 && lev != null && lev > LEVERED_BUYBACK_DEBT_LIMIT) 0.0 else dil
+        }
         val pNetDebtEbit = buildMetricPool(eligible, lowerIsBetter = true) { it.metrics.netDebtToEbit }
         val pProfitConsist = buildMetricPool(eligible, lowerIsBetter = false) { it.metrics.profitConsistencyRatio }
         val pEarnVol = buildMetricPool(eligible, lowerIsBetter = true) { it.metrics.earningsVolatility }

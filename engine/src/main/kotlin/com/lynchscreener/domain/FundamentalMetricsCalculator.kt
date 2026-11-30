@@ -218,6 +218,9 @@ object FundamentalMetricsCalculator {
 
         var prevShares = Double.NaN
         var prevPeriodEndShares = Double.NaN
+        var prevSharePeriod: RawPeriod? = null
+        var prevPePeriod: RawPeriod? = null
+        var prevEqForBasis: Double? = null
         var maxShareJump = 0.0
         var hasShareJump = false
         var hasShareBasisMismatch = false
@@ -247,19 +250,25 @@ object FundamentalMetricsCalculator {
             val peSh = p.periodEndShares?.takeIf { it > 0.0 }
             val dilSh = p.dilutedShares?.takeIf { it > 0.0 }
             val inShareWindow = i >= shareCheckStart
+            val currEq = p.shareholdersEquity?.takeIf { it > 0.0 }
             if (inShareWindow && peSh != null && dilSh != null) {
                 val basisRatio = if (peSh >= dilSh) peSh / dilSh else dilSh / peSh
-                if (basisRatio >= 1.35) hasShareBasisMismatch = true
+                if (basisRatio >= 1.35 && !isLegitimateMaBasisGap(peSh, dilSh, prevEqForBasis, currEq)) {
+                    hasShareBasisMismatch = true
+                }
             }
             if (inShareWindow && peSh != null) {
                 val adjPeSh = peSh * splitFac
                 if (!prevPeriodEndShares.isNaN()) {
                     val ratio = if (adjPeSh >= prevPeriodEndShares) adjPeSh / prevPeriodEndShares else prevPeriodEndShares / adjPeSh
-                    val jump = ratio - 1.0
-                    if (jump > maxShareJump) maxShareJump = jump
-                    hasShareJump = true
+                    if (ratio < 1.45 || !isLegitimateMaShareJump(prevPePeriod, p, prevPeriodEndShares, adjPeSh)) {
+                        val jump = ratio - 1.0
+                        if (jump > maxShareJump) maxShareJump = jump
+                        hasShareJump = true
+                    }
                 }
                 prevPeriodEndShares = adjPeSh
+                prevPePeriod = p
             }
 
             val rawSh = dilSh ?: peSh
@@ -268,11 +277,14 @@ object FundamentalMetricsCalculator {
                 if (inShareWindow) {
                     if (!prevShares.isNaN()) {
                         val ratio = if (adjSh >= prevShares) adjSh / prevShares else prevShares / adjSh
-                        val jump = ratio - 1.0
-                        if (jump > maxShareJump) maxShareJump = jump
-                        hasShareJump = true
+                        if (ratio < 1.45 || !isLegitimateMaShareJump(prevSharePeriod, p, prevShares, adjSh)) {
+                            val jump = ratio - 1.0
+                            if (jump > maxShareJump) maxShareJump = jump
+                            hasShareJump = true
+                        }
                     }
                     prevShares = adjSh
+                    prevSharePeriod = p
                 }
                 if (i == target3yIdx || (baseShare3y.isNaN() && i >= target3yIdx)) {
                     baseShare3y = adjSh
@@ -281,6 +293,7 @@ object FundamentalMetricsCalculator {
                 lastShare = adjSh
                 lastShareEnd = p.periodEnd
             }
+            if (currEq != null) prevEqForBasis = currEq
 
             // Last 10y margins (for Cyclical normalized EBIT/E)
             if (i >= start10 && p.revenue != null && p.revenue > 0.0) {
@@ -437,21 +450,28 @@ object FundamentalMetricsCalculator {
             val qFac = TtmReconstructor.cumulativeSplitFactorForPeriod(q, splits)
             val qPe = q.periodEndShares?.takeIf { it > 0.0 }
             val qDil = q.dilutedShares?.takeIf { it > 0.0 }
+            val qEq = q.shareholdersEquity?.takeIf { it > 0.0 }
             if (qPe != null && qDil != null) {
                 val r = if (qPe >= qDil) qPe / qDil else qDil / qPe
-                if (r >= 1.35) hasShareBasisMismatch = true
+                if (r >= 1.35 && !isLegitimateMaBasisGap(qPe, qDil, prevEqForBasis, qEq)) {
+                    hasShareBasisMismatch = true
+                }
             }
             val qRaw = qDil ?: qPe
             if (qRaw != null) {
                 val adjQ = qRaw * qFac
                 if (!prevShares.isNaN()) {
                     val r = if (adjQ >= prevShares) adjQ / prevShares else prevShares / adjQ
-                    val jump = r - 1.0
-                    if (jump > maxShareJump) maxShareJump = jump
-                    hasShareJump = true
+                    if (r < 1.45 || !isLegitimateMaShareJump(prevSharePeriod, q, prevShares, adjQ)) {
+                        val jump = r - 1.0
+                        if (jump > maxShareJump) maxShareJump = jump
+                        hasShareJump = true
+                    }
                 }
                 prevShares = adjQ
+                prevSharePeriod = q
             }
+            if (qEq != null) prevEqForBasis = qEq
         }
         val snapSh = input.snapshot.sharesOutstanding?.takeIf { it > 0.0 && it.isFinite() }
         if (snapSh != null && !prevShares.isNaN()) {
@@ -466,7 +486,11 @@ object FundamentalMetricsCalculator {
             val a = series.latestPeriodEndShares
             val b = series.latestDilutedShares
             val r = if (a >= b) a / b else b / a
-            if (r >= 1.35) hasShareBasisMismatch = true
+            val prevBalEq = series.priorYearBalance?.shareholdersEquity?.takeIf { it > 0.0 }
+            val latestBalEq = series.latestBalance?.shareholdersEquity?.takeIf { it > 0.0 }
+            if (r >= 1.35 && !isLegitimateMaBasisGap(a, b, prevBalEq, latestBalEq)) {
+                hasShareBasisMismatch = true
+            }
         }
 
         val maxConsecutiveShareJump = if (hasShareJump) maxShareJump else null
@@ -718,5 +742,46 @@ object FundamentalMetricsCalculator {
             sq += d * d
         }
         return sqrt(sq / count)
+    }
+
+    /**
+     * Distinguishes a genuine equity-funded acquisition / capital raise (`currShares > prevShares`)
+     * from unadjusted stock splits or 1000x unit errors: in M&A, real balance-sheet equity expands
+     * proportionally (`currEq / prevEq >= 0.72 * shareRatio` and `< 3.5x`), whereas splits leave
+     * total ShareholdersEquity unchanged (`~1.0x`) and reverse splits shrink share count (`curr < prev`).
+     */
+    private fun isLegitimateMaShareJump(
+        prevPeriod: RawPeriod?,
+        currPeriod: RawPeriod,
+        prevShares: Double,
+        currShares: Double,
+    ): Boolean {
+        if (currShares <= prevShares || prevPeriod == null) return false
+        val ratio = currShares / prevShares
+        if (ratio >= 3.5) return false
+        val prevEq = prevPeriod.shareholdersEquity ?: return false
+        val currEq = currPeriod.shareholdersEquity ?: return false
+        if (prevEq <= 0.0 || currEq <= 0.0) return false
+        val eqRatio = currEq / prevEq
+        return eqRatio >= 1.25 && eqRatio >= 0.72 * ratio
+    }
+
+    /**
+     * During an acquisition closing late in the year, period-end shares immediately reflect 100% of
+     * issued consideration shares while weighted-average diluted shares only time-weight them
+     * (`periodEndShares > dilutedShares` in `1.35..2.10` accompanied by >=1.25x equity expansion).
+     */
+    private fun isLegitimateMaBasisGap(
+        periodEndShares: Double,
+        dilutedShares: Double,
+        prevEq: Double?,
+        currEq: Double?,
+    ): Boolean {
+        if (periodEndShares <= dilutedShares) return false
+        val ratio = periodEndShares / dilutedShares
+        if (ratio > 2.10) return false
+        if (prevEq == null || currEq == null || prevEq <= 0.0 || currEq <= 0.0) return false
+        val eqRatio = currEq / prevEq
+        return eqRatio >= 1.25 && eqRatio >= 0.72 * ratio
     }
 }

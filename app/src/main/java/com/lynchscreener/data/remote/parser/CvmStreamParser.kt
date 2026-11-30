@@ -541,20 +541,30 @@ object CvmStreamParser {
         } else {
             null
         }
+        val annRev = if (revenue != null && revenue > 0.0) (if (isItr) revenue * 4.0 else revenue) else 0.0
         if (rawCapitalShares != null && rawCapitalShares > 0.0) {
-            // If audited DRE 3.99 EPS anchor exists, use it to detect exact 1000x scale unambiguously
+            val eqPerShare = if (equity != null && equity > 0.0) equity / rawCapitalShares else 0.0
+            val revPerShare = if (annRev > 0.0) annRev / rawCapitalShares else 0.0
+            val implausiblePerShare = eqPerShare > 500.0 || revPerShare > 1000.0
+            // If audited DRE 3.99 EPS anchor exists, use it to detect exact 1000x scale,
+            // EXCEPT when per-share equity/revenue are already implausibly huge (where 3.99
+            // itself was reported per 1,000 shares, e.g. CBAV3).
             if (epsAnchor != null) {
                 val ratio = epsAnchor / rawCapitalShares
                 if (ratio in 500.0..2000.0) return rawCapitalShares * 1000.0
-                if (ratio in 0.5..2.0) return rawCapitalShares
+                if (ratio in 0.5..2.0 && !implausiblePerShare) return rawCapitalShares
             }
-            val eqPerShare = if (equity != null && equity > 0.0) equity / rawCapitalShares else 0.0
-            val annRev = if (revenue != null && revenue > 0.0) (if (isItr) revenue * 4.0 else revenue) else 0.0
-            val revPerShare = if (annRev > 0.0) annRev / rawCapitalShares else 0.0
-            return if (eqPerShare > 500.0 || revPerShare > 1000.0) {
+            return if (implausiblePerShare) {
                 rawCapitalShares * 1000.0
             } else {
                 rawCapitalShares
+            }
+        }
+        if (epsAnchor != null) {
+            val eqPerShare = if (equity != null && equity > 0.0) equity / epsAnchor else 0.0
+            val revPerShare = if (annRev > 0.0) annRev / epsAnchor else 0.0
+            if (eqPerShare > 500.0 || revPerShare > 1000.0) {
+                return epsAnchor * 1000.0
             }
         }
         return epsAnchor
@@ -705,6 +715,16 @@ object CvmStreamParser {
             val decumulatedDfc = HashMap<String, Triple<Double?, Double?, Double?>>() // end -> (ocf, capex, div)
             val decumulatedDre = HashMap<String, PeriodAccumulator>()
 
+            fun mergeDfc(end: String, ocf: Double?, capex: Double?, div: Double?) {
+                if (ocf == null && capex == null && div == null) return
+                val prev = decumulatedDfc[end]
+                decumulatedDfc[end] = Triple(
+                    ocf ?: prev?.first,
+                    capex ?: prev?.second,
+                    div ?: prev?.third,
+                )
+            }
+
             for ((_, endToAcc) in ytdByStart) {
                 val sorted = endToAcc.values.sortedBy { it.periodEnd }
                 for (i in sorted.indices) {
@@ -712,8 +732,10 @@ object CvmStreamParser {
                     val prev = if (i > 0) sorted[i - 1] else null
                     val currDays = curr.periodStart?.let { TtmReconstructor.daysBetween(it, curr.periodEnd) } ?: continue
                     if (currDays in 68L..112L) {
-                        // Q1: YTD IS isolated Q1
-                        decumulatedDfc[curr.periodEnd] = Triple(
+                        // Q1: YTD IS isolated Q1 — ONLY record DFC if this row actually carries DFC lines
+                        // (isolated Q2/Q3 DRE rows have ocf=capex=div=null and must NEVER overwrite YTD DFC!)
+                        mergeDfc(
+                            curr.periodEnd,
                             curr.operatingCashFlow,
                             curr.resolvedCapex(),
                             curr.resolvedDividends()?.let { abs(it) },
@@ -730,7 +752,7 @@ object CvmStreamParser {
                         val currDiv = curr.resolvedDividends()
                         val prevDiv = prev.resolvedDividends()
                         val div = if (currDiv != null && prevDiv != null) abs(currDiv - prevDiv) else null
-                        decumulatedDfc[curr.periodEnd] = Triple(ocf, capex, div)
+                        mergeDfc(curr.periodEnd, ocf, capex, div)
 
                         if (!isolatedByEnd.containsKey(curr.periodEnd)) {
                             val synth = PeriodAccumulator(cnpj, curr.periodEnd, prev.periodEnd, basis).apply {

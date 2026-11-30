@@ -118,6 +118,26 @@ class ScreenerRepository(
         }
     }
 
+    suspend fun getCvmTargets(): Map<String, CvmStreamParser.TargetIssuer> {
+        val companies = companyDao.getByMarket("B3")
+        val byCnpj = HashMap<String, MutableList<String>>(companies.size)
+        val classByCnpj = HashMap<String, AssetClass>(companies.size)
+        for (c in companies) {
+            val cnpj = c.cnpj ?: continue
+            byCnpj.getOrPut(cnpj) { mutableListOf() }.add(c.ticker)
+            classByCnpj.putIfAbsent(cnpj, AssetClass.fromName(c.assetClass))
+        }
+        return byCnpj.mapValues { (cnpj, tickers) ->
+            CvmStreamParser.TargetIssuer(
+                tickers = tickers,
+                assetClass = classByCnpj[cnpj] ?: AssetClass.NON_FINANCIAL,
+            )
+        }
+    }
+
+    suspend fun getFinancialPeriodsForMarket(market: Market): List<FinancialPeriodEntity> =
+        periodDao.getForMarket(marketKey(market))
+
     suspend fun saveFinancialPeriods(periods: List<FinancialPeriodEntity>, markSyncedTickers: Set<String> = emptySet()) {
         if (periods.isEmpty() && markSyncedTickers.isEmpty()) return
         val now = System.currentTimeMillis()

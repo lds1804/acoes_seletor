@@ -38,14 +38,20 @@ object SecEdgarStreamParser {
     // Ordered fallback chains per accounting concept
     private val REVENUE_TAGS = listOf(
         "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "RevenueFromContractWithCustomerIncludingAssessedTax",
         "Revenues",
         "SalesRevenueNet",
+        "RegulatedAndUnregulatedOperatingRevenue",
+        "OperatingLeaseLeaseIncome",
+        "LeaseIncome",
+        "RealEstateRevenueNet",
         "InterestAndDividendIncomeOperating",
         "InterestIncomeExpenseNet",
     )
     private val EBIT_TAGS = listOf("OperatingIncomeLoss")
     private val INTEREST_EXPENSE_TAGS = listOf(
         "InterestExpense",
+        "InterestExpenseOperating",
         "InterestExpenseDebt",
         "InterestAndDebtExpense",
     )
@@ -375,23 +381,26 @@ object SecEdgarStreamParser {
         val annDiv = resolveFlowSeries(tagFacts, DIVIDENDS_PAID_TAGS, isAnnual = true)
         val annTax = resolveFlowSeries(tagFacts, TAX_TAGS, isAnnual = true)
         val annPretax = resolveFlowSeries(tagFacts, PRETAX_TAGS, isAnnual = true)
-        val annDiluted = resolveFlowSeries(tagFacts, DILUTED_SHARES_TAGS, isAnnual = true)
         val annEq = resolveInstantSeries(tagFacts, EQUITY_TAGS, isAnnual = true)
         val annMin = resolveInstantSeries(tagFacts, MINORITY_TAGS, isAnnual = true)
         val annCash = resolveInstantSeries(tagFacts, CASH_TAGS, isAnnual = true)
-        val annSharesEnd = resolveInstantSeries(tagFacts, PERIOD_END_SHARES_TAGS, isAnnual = true)
         val annDebt = resolveTotalDebtSeries(tagFacts, isAnnual = true)
+        val annShares = resolveAlignedShareSeries(tagFacts, annualEnds, isAnnual = true, annRev, annEq)
 
         for (end in annualEnds) {
             val anchor = annNi[end] ?: annRev[end] ?: annEq[end] ?: continue
+            val sharePair = annShares[end]
+            val useShareVintageDate = shouldUseShareVintageDate(anchor, sharePair)
+            val resolvedFilingDate = if (useShareVintageDate) sharePair!!.filed else anchor.filed.ifBlank { end }
+            val resolvedVersion = if (useShareVintageDate) (sharePair!!.accn ?: anchor.accn) else anchor.accn
             result.add(
                 FinancialPeriodEntity(
                     ticker = ticker,
                     periodEnd = end,
                     periodType = FinancialPeriodEntity.PeriodType.ANNUAL,
                     periodStart = anchor.start,
-                    filingDate = anchor.filed.ifBlank { end },
-                    filingVersion = anchor.accn,
+                    filingDate = resolvedFilingDate,
+                    filingVersion = resolvedVersion,
                     accountingBasis = "CON",
                     revenue = annRev[end]?.value,
                     ebit = deriveEbit(annEbit[end]?.value, annPretax[end]?.value, annInt[end]?.value, annGp[end]?.value, annOpex[end]?.value),
@@ -403,8 +412,8 @@ object SecEdgarStreamParser {
                     cashAndEquivalents = annCash[end]?.value,
                     shareholdersEquity = annEq[end]?.value,
                     minorityInterest = annMin[end]?.value,
-                    periodEndShares = annSharesEnd[end]?.value,
-                    dilutedShares = annDiluted[end]?.value,
+                    periodEndShares = sharePair?.periodEndShares,
+                    dilutedShares = sharePair?.dilutedShares,
                     dividendsPaid = annDiv[end]?.value,
                     taxExpense = annTax[end]?.value,
                     pretaxIncome = annPretax[end]?.value,
@@ -414,6 +423,7 @@ object SecEdgarStreamParser {
         }
 
         // Quarterly series: income lines prefer isolated ~90d, cash-flow lines also de-cumulate YTD
+        // Diluted weighted-average shares are NEVER YTD-subtracted (6M/9M averages are already period rates).
         val qRev = resolveQuarterFlowSeries(tagFacts, REVENUE_TAGS)
         val qEbit = resolveQuarterFlowSeries(tagFacts, EBIT_TAGS)
         val qInt = resolveQuarterFlowSeries(tagFacts, INTEREST_EXPENSE_TAGS)
@@ -426,23 +436,26 @@ object SecEdgarStreamParser {
         val qDiv = resolveQuarterFlowSeries(tagFacts, DIVIDENDS_PAID_TAGS)
         val qTax = resolveQuarterFlowSeries(tagFacts, TAX_TAGS)
         val qPretax = resolveQuarterFlowSeries(tagFacts, PRETAX_TAGS)
-        val qDiluted = resolveQuarterFlowSeries(tagFacts, DILUTED_SHARES_TAGS)
         val qEq = resolveInstantSeries(tagFacts, EQUITY_TAGS, isAnnual = false)
         val qMin = resolveInstantSeries(tagFacts, MINORITY_TAGS, isAnnual = false)
         val qCash = resolveInstantSeries(tagFacts, CASH_TAGS, isAnnual = false)
-        val qSharesEnd = resolveInstantSeries(tagFacts, PERIOD_END_SHARES_TAGS, isAnnual = false)
         val qDebt = resolveTotalDebtSeries(tagFacts, isAnnual = false)
+        val qShares = resolveAlignedShareSeries(tagFacts, quarterEnds, isAnnual = false, qRev, qEq)
 
         for (end in quarterEnds) {
             val anchor = qNi[end] ?: qRev[end] ?: continue
+            val sharePair = qShares[end]
+            val useShareVintageDate = shouldUseShareVintageDate(anchor, sharePair)
+            val resolvedFilingDate = if (useShareVintageDate) sharePair!!.filed else anchor.filed.ifBlank { end }
+            val resolvedVersion = if (useShareVintageDate) (sharePair!!.accn ?: anchor.accn) else anchor.accn
             result.add(
                 FinancialPeriodEntity(
                     ticker = ticker,
                     periodEnd = end,
                     periodType = FinancialPeriodEntity.PeriodType.QUARTERLY,
                     periodStart = anchor.start,
-                    filingDate = anchor.filed.ifBlank { end },
-                    filingVersion = anchor.accn,
+                    filingDate = resolvedFilingDate,
+                    filingVersion = resolvedVersion,
                     accountingBasis = "CON",
                     revenue = qRev[end]?.value,
                     ebit = deriveEbit(qEbit[end]?.value, qPretax[end]?.value, qInt[end]?.value, qGp[end]?.value, qOpex[end]?.value),
@@ -454,8 +467,8 @@ object SecEdgarStreamParser {
                     cashAndEquivalents = qCash[end]?.value,
                     shareholdersEquity = qEq[end]?.value,
                     minorityInterest = qMin[end]?.value,
-                    periodEndShares = qSharesEnd[end]?.value,
-                    dilutedShares = qDiluted[end]?.value,
+                    periodEndShares = sharePair?.periodEndShares,
+                    dilutedShares = sharePair?.dilutedShares,
                     dividendsPaid = qDiv[end]?.value,
                     taxExpense = qTax[end]?.value,
                     pretaxIncome = qPretax[end]?.value,
@@ -626,6 +639,264 @@ object SecEdgarStreamParser {
             }
         }
         return merged
+    }
+
+    private data class AlignedSharePair(
+        val periodEndShares: Double?,
+        val dilutedShares: Double?,
+        val filed: String,
+        val accn: String?,
+    )
+
+    private class ShareVintageSlot(val vintageKey: String) {
+        var commonFact: FactPoint? = null
+        var entityFact: FactPoint? = null
+        var entityDist: Long = Long.MAX_VALUE
+        var dilFact: FactPoint? = null
+        var dilIsIso: Boolean = false
+        var dilDays: Long = Long.MAX_VALUE
+    }
+
+    private fun vintageKeyOf(f: FactPoint): String =
+        f.accn?.takeIf { it.isNotBlank() } ?: f.filed
+
+    private fun shouldUseShareVintageDate(
+        anchor: FactPoint,
+        sharePair: AlignedSharePair?,
+    ): Boolean {
+        if (sharePair == null) return false
+        if (anchor.form.endsWith("/A")) return false
+        if (anchor.filed.isBlank() || sharePair.filed.isBlank()) return false
+        val gap = TtmReconstructor.daysBetween(sharePair.filed, anchor.filed) ?: return false
+        return gap > 120L
+    }
+
+    /**
+     * Resolves `periodEndShares` and `dilutedShares` aligned by the SAME filing vintage
+     * (`accn` or `filed`), normalizing 10^3/10^6 XBRL unit scale mistakes against
+     * `dei:EntityCommonStockSharesOutstanding` (which also resolves cover-page counts
+     * within -15..+75d of periodEnd and avoids treasury-share `Issued` inflation).
+     * Never performs YTD subtraction on quarterly diluted average shares.
+     */
+    private fun resolveAlignedShareSeries(
+        tagFacts: Map<String, List<FactPoint>>,
+        ends: List<String>,
+        isAnnual: Boolean,
+        revByEnd: Map<String, FactPoint>,
+        eqByEnd: Map<String, FactPoint>,
+    ): Map<String, AlignedSharePair> {
+        if (ends.isEmpty()) return emptyMap()
+        val allowedForms = if (isAnnual) ANNUAL_FORMS else QUARTER_FORMS
+        val endSet = ends.toHashSet()
+
+        // Compute ticker-wide median of EntityCommonStockSharesOutstanding as fallback scale reference
+        val allEntityRaw = tagFacts["EntityCommonStockSharesOutstanding"].orEmpty()
+        val entityPositives = DoubleArray(allEntityRaw.size)
+        var entCount = 0
+        for (f in allEntityRaw) {
+            if (f.value > 0.0 && f.value.isFinite()) {
+                entityPositives[entCount++] = f.value
+            }
+        }
+        val tickerEntityMedian: Double? = if (entCount > 0) {
+            entityPositives.sort(0, entCount)
+            if (entCount % 2 == 1) entityPositives[entCount / 2]
+            else 0.5 * (entityPositives[entCount / 2 - 1] + entityPositives[entCount / 2])
+        } else null
+
+        // Collect all filing vintages associated with each periodEnd
+        val slotsByEnd = HashMap<String, HashMap<String, ShareVintageSlot>>(ends.size * 2)
+        val anchorShareTags = NET_INCOME_TAGS + REVENUE_TAGS + EQUITY_TAGS + PERIOD_END_SHARES_TAGS + DILUTED_SHARES_TAGS
+        val vintagesByEnd = HashMap<String, HashSet<String>>(ends.size * 2)
+        for (tag in anchorShareTags) {
+            val facts = tagFacts[tag] ?: continue
+            for (f in facts) {
+                if (f.form !in allowedForms || f.end !in endSet) continue
+                vintagesByEnd.getOrPut(f.end) { HashSet() }.add(vintageKeyOf(f))
+            }
+        }
+
+        // 1. CommonStockSharesOutstanding (exact periodEnd)
+        for (f in tagFacts["CommonStockSharesOutstanding"].orEmpty()) {
+            if (f.form !in allowedForms || f.end !in endSet || f.value <= 0.0) continue
+            val slot = slotsByEnd.getOrPut(f.end) { HashMap() }
+                .getOrPut(vintageKeyOf(f)) { ShareVintageSlot(vintageKeyOf(f)) }
+            val prev = slot.commonFact
+            if (prev == null || f.filed >= prev.filed) slot.commonFact = f
+        }
+
+        // 2. WeightedAverageNumberOfDilutedSharesOutstanding (duration matched; NO YTD subtraction)
+        for (tag in DILUTED_SHARES_TAGS) {
+            for (f in tagFacts[tag].orEmpty()) {
+                if (f.form !in allowedForms || f.end !in endSet || f.value <= 0.0) continue
+                val start = f.start ?: continue
+                val days = TtmReconstructor.daysBetween(start, f.end) ?: continue
+                val isIso: Boolean
+                if (isAnnual) {
+                    if (days !in MIN_ANNUAL_DAYS..MAX_ANNUAL_DAYS) continue
+                    isIso = true
+                } else {
+                    when {
+                        days in MIN_QUARTER_DAYS..MAX_QUARTER_DAYS -> isIso = true
+                        days in 140L..305L -> isIso = false
+                        else -> continue
+                    }
+                }
+                val vk = vintageKeyOf(f)
+                val slot = slotsByEnd.getOrPut(f.end) { HashMap() }
+                    .getOrPut(vk) { ShareVintageSlot(vk) }
+                val prev = slot.dilFact
+                val better = when {
+                    prev == null -> true
+                    isIso && !slot.dilIsIso -> true
+                    !isIso && slot.dilIsIso -> false
+                    isIso == slot.dilIsIso && !isIso && days < slot.dilDays -> true
+                    isIso == slot.dilIsIso && days == slot.dilDays && f.filed >= prev.filed -> true
+                    else -> false
+                }
+                if (better) {
+                    slot.dilFact = f
+                    slot.dilIsIso = isIso
+                    slot.dilDays = days
+                }
+            }
+        }
+
+        // 3. EntityCommonStockSharesOutstanding (cover-page within -15..+75d in same filing vintage, or exact end)
+        val endListByVintage = HashMap<String, MutableList<String>>()
+        for ((e, vks) in vintagesByEnd) {
+            for (vk in vks) {
+                endListByVintage.getOrPut(vk) { ArrayList(2) }.add(e)
+            }
+        }
+        for (f in allEntityRaw) {
+            if (f.form !in allowedForms || f.value <= 0.0) continue
+            val vk = vintageKeyOf(f)
+            val candidateEnds = endListByVintage[vk]
+            if (candidateEnds != null) {
+                for (e in candidateEnds) {
+                    val d = TtmReconstructor.daysBetween(e, f.end) ?: continue
+                    if (d !in -15L..75L) continue
+                    val dist = abs(d)
+                    val slot = slotsByEnd.getOrPut(e) { HashMap() }
+                        .getOrPut(vk) { ShareVintageSlot(vk) }
+                    val prev = slot.entityFact
+                    if (prev == null || dist < slot.entityDist || (dist == slot.entityDist && f.filed >= prev.filed)) {
+                        slot.entityFact = f
+                        slot.entityDist = dist
+                    }
+                }
+            } else if (f.end in endSet) {
+                val slot = slotsByEnd.getOrPut(f.end) { HashMap() }
+                    .getOrPut(vk) { ShareVintageSlot(vk) }
+                val prev = slot.entityFact
+                if (prev == null || 0L < slot.entityDist || (slot.entityDist == 0L && f.filed >= prev.filed)) {
+                    slot.entityFact = f
+                    slot.entityDist = 0L
+                }
+            }
+        }
+
+        // 4. Score and select best aligned vintage per periodEnd
+        val out = HashMap<String, AlignedSharePair>(ends.size * 2)
+        for (end in ends) {
+            val slotMap = slotsByEnd[end] ?: continue
+            val revVal = revByEnd[end]?.value
+            val eqVal = eqByEnd[end]?.value
+
+            var bestPair: AlignedSharePair? = null
+            var bestTier = -1
+            for (slot in slotMap.values) {
+                val entRaw = slot.entityFact?.value
+                val ref0 = entRaw ?: tickerEntityMedian
+                var comm = slot.commonFact?.value?.let {
+                    normalizeSecShareValue(it, entRaw, ref0, revVal, eqVal, isAnnual)
+                }
+                var dil = slot.dilFact?.value?.let {
+                    normalizeSecShareValue(it, entRaw, ref0 ?: comm, revVal, eqVal, isAnnual)
+                }
+                if (comm != null && entRaw == null && dil != null) {
+                    comm = normalizeSecShareValue(slot.commonFact!!.value, null, dil, revVal, eqVal, isAnnual)
+                }
+                val pe: Double? = when {
+                    comm != null && entRaw != null -> {
+                        val divRatio = maxOf(comm / entRaw, entRaw / comm)
+                        val entityMatchesDil = dil != null &&
+                            abs(dil / entRaw - 1.0) < abs(dil / comm - 1.0)
+                        if (divRatio > 1.18 && entityMatchesDil) entRaw else comm
+                    }
+                    comm != null -> comm
+                    else -> entRaw
+                }
+                if (pe == null && dil == null) continue
+
+                val tier = when {
+                    pe != null && dil != null && maxOf(pe / dil, dil / pe) < 1.35 -> 3
+                    pe != null && dil != null -> 2
+                    else -> 1
+                }
+                var filed = ""
+                var accn: String? = null
+                val factsInSlot = arrayOf(slot.commonFact, slot.entityFact, slot.dilFact)
+                for (fp in factsInSlot) {
+                    if (fp != null && fp.filed >= filed) {
+                        filed = fp.filed
+                        accn = fp.accn ?: accn
+                    }
+                }
+                if (bestPair == null || tier > bestTier || (tier == bestTier && filed >= bestPair.filed)) {
+                    bestTier = tier
+                    bestPair = AlignedSharePair(
+                        periodEndShares = pe,
+                        dilutedShares = dil,
+                        filed = filed,
+                        accn = accn,
+                    )
+                }
+            }
+            if (bestPair != null) {
+                out[end] = bestPair
+            }
+        }
+        return out
+    }
+
+    private fun normalizeSecShareValue(
+        rawVal: Double,
+        sameVintageEntity: Double?,
+        fallbackRef: Double?,
+        revVal: Double?,
+        eqVal: Double?,
+        isAnnual: Boolean,
+    ): Double {
+        if (rawVal <= 0.0 || !rawVal.isFinite()) return rawVal
+        if (sameVintageEntity != null && sameVintageEntity > 0.0) {
+            val downRatio = sameVintageEntity / rawVal
+            if (downRatio in 500_000.0..2_000_000.0) return rawVal * 1_000_000.0
+            if (downRatio in 500.0..2_000.0) return rawVal * 1_000.0
+            val upRatio = rawVal / sameVintageEntity
+            if (upRatio in 500_000.0..2_000_000.0) return rawVal / 1_000_000.0
+            if (upRatio in 500.0..2_000.0) return rawVal / 1_000.0
+            return rawVal
+        }
+        val annRev = if (revVal != null && revVal > 0.0) (if (isAnnual) revVal else revVal * 4.0) else 0.0
+        val absEq = if (eqVal != null) abs(eqVal) else 0.0
+        val implausiblySmallDenom = (annRev / rawVal > 50_000.0) || (absEq / rawVal > 50_000.0)
+        if (implausiblySmallDenom) {
+            if (fallbackRef != null && fallbackRef > 0.0) {
+                val r = fallbackRef / rawVal
+                if (r in 500_000.0..2_000_000.0) return rawVal * 1_000_000.0
+                if (r in 500.0..2_000.0) return rawVal * 1_000.0
+            }
+            if (rawVal < 25_000.0) return rawVal * 1_000_000.0
+            if (rawVal < 5_000_000.0) return rawVal * 1_000.0
+        }
+        if (fallbackRef != null && fallbackRef > 0.0) {
+            val up = rawVal / fallbackRef
+            if (up in 500_000.0..2_000_000.0) return rawVal / 1_000_000.0
+            if (up in 500.0..2_000.0 && rawVal > 1_000_000_000.0) return rawVal / 1_000.0
+        }
+        return rawVal
     }
 
     /**

@@ -3,12 +3,15 @@ package com.lynchscreener.worker
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.lynchscreener.data.local.entity.FinancialPeriodEntity
 import com.lynchscreener.data.remote.CvmClient
 import com.lynchscreener.data.remote.HttpConfig
 import com.lynchscreener.data.remote.dto.CvmCompanyRaw
 import com.lynchscreener.data.remote.dto.EarningsBasis
+import com.lynchscreener.data.remote.parser.CvmStreamParser
 import com.lynchscreener.data.repository.AssetRepository
 import com.lynchscreener.data.repository.ScreenerRepository
+import com.lynchscreener.domain.model.AssetClass
 import com.lynchscreener.domain.model.Market
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
@@ -70,40 +73,47 @@ class CvmEarningsWorker(
                 pendingPackages = pending.size,
             )
 
-            // Phase 2 zero-OOM streaming ingest into raw `financial_periods` (includes Units!)
+            // Single-pass streaming download: FCA + DFP/ITR ZIP downloaded AT MOST ONCE per cycle.
             val sr = screenerRepository
-            if (sr != null) {
-                runCatching {
-                    val fca = client.streamFcaMapping(cacheDao = sr.httpCacheDao)
-                    val targets = sr.updateCvmIds(fca)
-                    val streamedPeriods = client.streamStatementZip(
-                        year = year,
-                        isItr = isItr,
-                        targetsByCnpj = targets,
-                        cacheDao = sr.httpCacheDao,
-                    )
-                    if (streamedPeriods != null && streamedPeriods.isNotEmpty()) {
-                        val syncedTickers = streamedPeriods.mapTo(HashSet()) { it.ticker }
-                        sr.saveFinancialPeriods(streamedPeriods, syncedTickers)
-                        SyncEventLog.log(
-                            "CVM streaming ${if (isItr) "ITR" else "DFP"} $year: " +
-                                "${streamedPeriods.size} períodos brutos gravados (${syncedTickers.size} ativos)",
-                        )
-                        sr.recomputeMarket(Market.BR)
-                    }
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    SyncEventLog.log("CVM streaming aviso: ${err.message}")
+            var tickerToCnpj = readCachedCnpj()
+            var targetsByCnpj: Map<String, CvmStreamParser.TargetIssuer> =
+                sr?.getCvmTargets().orEmpty()
+
+            if (tickerToCnpj == null || (sr != null && targetsByCnpj.isEmpty())) {
+                val fca = client.streamFcaMapping(cacheDao = sr?.httpCacheDao)
+                if (sr != null) {
+                    targetsByCnpj = sr.updateCvmIds(fca)
                 }
+                val resolved = HashMap<String, String>(tickers.size)
+                if (tickerToCnpj != null) resolved.putAll(tickerToCnpj)
+                for (tk in tickers) {
+                    fca.resolve(tk)?.cnpj?.let { resolved[tk] = it }
+                }
+                tickerToCnpj = resolved
+                writeCachedCnpj(resolved)
             }
 
-            val tickerToCnpj = readCachedCnpj()
-                ?: client.fetchTickerToCnpj(onBytes = SyncProgress::onBytes)
-                    .also { writeCachedCnpj(it) }
+            // Ensure every pending legacy ticker is also included in streaming targets.
+            val mergedTargets = HashMap<String, CvmStreamParser.TargetIssuer>(targetsByCnpj.size + tickers.size)
+            mergedTargets.putAll(targetsByCnpj)
+            val missingByCnpj = HashMap<String, MutableList<String>>()
+            for (tk in tickers) {
+                val cnpj = tickerToCnpj[tk] ?: continue
+                if (!mergedTargets.containsKey(cnpj)) {
+                    missingByCnpj.getOrPut(cnpj) { mutableListOf() }.add(tk)
+                }
+            }
+            for ((cnpj, tks) in missingByCnpj) {
+                mergedTargets[cnpj] = CvmStreamParser.TargetIssuer(
+                    tickers = tks,
+                    assetClass = AssetClass.NON_FINANCIAL,
+                )
+            }
+
             val cnpjs = tickers.mapNotNull { tickerToCnpj[it] }.toSet()
             SyncEventLog.log("CVM: ${cnpjs.size}/${tickers.size} tickers mapeados para CNPJ")
 
-            if (cnpjs.isEmpty()) {
+            if (cnpjs.isEmpty() && mergedTargets.isEmpty()) {
                 // Nothing to look up — record "no data" so the loop stops.
                 repository.applyEarningsBatch(
                     tickers.associateWith { CvmCompanyRaw() },
@@ -113,64 +123,42 @@ class CvmEarningsWorker(
                 return Result.success()
             }
 
-            val partial = readPartial()
-            val packageData = client.fetchCompanyData(
-                cnpjs = cnpjs,
-                years = if (isItr) emptyList() else listOf(year),
-                itrYears = if (isItr) listOf(year) else emptyList(),
-                onProgress = { SyncEventLog.log("CVM: $it") },
-                onBytes = SyncProgress::onBytes,
+            val streamedPeriods = client.streamStatementZip(
+                year = year,
+                isItr = isItr,
+                targetsByCnpj = mergedTargets,
+                cacheDao = sr?.httpCacheDao,
             )
-            for ((cnpj, company) in packageData) {
-                val target = partial[cnpj] ?: PartialCompany()
-                // Packages arrive NEWEST FIRST, so `target` holds newer filings and
-                // restatements — put `target` on the RIGHT of `+` so older packages
-                // only fill missing years/quarters instead of overwriting restated ones.
-                val mergedAnnual = if (isItr) {
-                    target.netIncome
-                } else {
-                    company.netIncomeByYear.mapKeys { it.key.toString() } + target.netIncome
-                }
-                val mergedQuarters = company.quarterlyNetIncome + target.quarters
 
-                // Packages arrive NEWEST FIRST, so a blind `incoming ?: previous`
-                // lets DFP 2021 replace the FY2025 equity and move `latestYear`
-                // back five years. The consequence was a market cap from today
-                // divided by the profit of 2021 — a P/L inflated 2x to 4x for
-                // every company that grew in the meantime (TOTS3, RDOR3, BMOB3).
-                // Only accept the incoming balance when it is strictly newer.
-                val incomingYear = company.latestYear
-                val previousYear = target.latestYear
-                val incomingIsNewer = incomingYear != null &&
-                    (previousYear == null || incomingYear >= previousYear)
-                val hasIncomingEquity = company.equityControllers != null
-                val equity = if (incomingIsNewer && hasIncomingEquity) {
-                    company.equityControllers
-                } else {
-                    target.equity
-                }
-                val latestYear = if (incomingIsNewer && hasIncomingEquity) {
-                    incomingYear
-                } else {
-                    previousYear ?: incomingYear
-                }
-                // An ITR package carries no annual series, so it cannot decide the
-                // shareholder basis either (it would mark every company as
-                // CONSOLIDATED by default).
-                val basis = if (company.netIncomeByYear.isEmpty()) {
-                    target.basis
-                } else {
-                    company.basis.name
-                }
-
-                partial[cnpj] = target.copy(
-                    netIncome = mergedAnnual,
-                    quarters = mergedQuarters,
-                    basis = basis,
-                    equity = equity,
-                    latestYear = latestYear,
+            if (sr != null && streamedPeriods != null && streamedPeriods.isNotEmpty()) {
+                val syncedTickers = streamedPeriods.mapTo(HashSet()) { it.ticker }
+                sr.saveFinancialPeriods(streamedPeriods, syncedTickers)
+                SyncEventLog.log(
+                    "CVM streaming ${if (isItr) "ITR" else "DFP"} $year: " +
+                        "${streamedPeriods.size} períodos brutos gravados (${syncedTickers.size} ativos)",
                 )
+                sr.recomputeMarket(Market.BR)
             }
+
+            val periodsForLegacy: List<FinancialPeriodEntity> = when {
+                streamedPeriods != null -> streamedPeriods
+                sr != null -> {
+                    val wantType = if (isItr) FinancialPeriodEntity.PeriodType.QUARTERLY else FinancialPeriodEntity.PeriodType.ANNUAL
+                    val yrPrefix = year.toString()
+                    sr.getFinancialPeriodsForMarket(Market.BR).filter {
+                        it.periodType == wantType && it.periodEnd.startsWith(yrPrefix)
+                    }
+                }
+                else -> emptyList()
+            }
+
+            val partial = readPartial()
+            mergeStreamedPeriodsIntoPartial(
+                periods = periodsForLegacy,
+                tickerToCnpj = tickerToCnpj,
+                partial = partial,
+                isItr = isItr,
+            )
 
             val remaining = pending.drop(1)
             writePartial(partial)
@@ -192,6 +180,49 @@ class CvmEarningsWorker(
             SyncProgress.finish()
             SyncEventLog.log("CVM: falha — ${e.message ?: e.javaClass.simpleName}")
             Result.retry()
+        }
+    }
+
+    private fun mergeStreamedPeriodsIntoPartial(
+        periods: List<FinancialPeriodEntity>,
+        tickerToCnpj: Map<String, String>,
+        partial: MutableMap<String, PartialCompany>,
+        isItr: Boolean,
+    ) {
+        for (p in periods) {
+            val cnpj = tickerToCnpj[p.ticker] ?: continue
+            val target = partial[cnpj] ?: PartialCompany()
+            if (isItr || p.periodType == FinancialPeriodEntity.PeriodType.QUARTERLY) {
+                val qKey = CvmClient.quarterKey(p.periodEnd) ?: continue
+                val ni = p.netIncome ?: continue
+                if (!target.quarters.containsKey(qKey)) {
+                    partial[cnpj] = target.copy(quarters = target.quarters + (qKey to ni))
+                }
+            } else {
+                val yr = p.periodEnd.take(4).toIntOrNull()
+                val ni = p.netIncome
+                val mergedAnnual = if (yr != null && ni != null && !target.netIncome.containsKey(yr.toString())) {
+                    target.netIncome + (yr.toString() to ni)
+                } else {
+                    target.netIncome
+                }
+                val previousYear = target.latestYear
+                val incomingIsNewer = yr != null && (previousYear == null || yr >= previousYear)
+                val incomingEq = p.shareholdersEquity
+                val equity = if (incomingIsNewer && incomingEq != null) incomingEq else target.equity
+                val latestYear = if (incomingIsNewer && incomingEq != null) yr else (previousYear ?: yr)
+                val basis = if (p.accountingBasis == "CON") {
+                    EarningsBasis.CONSOLIDATED.name
+                } else {
+                    EarningsBasis.CONTROLLERS.name
+                }
+                partial[cnpj] = target.copy(
+                    netIncome = mergedAnnual,
+                    basis = basis,
+                    equity = equity,
+                    latestYear = latestYear,
+                )
+            }
         }
     }
 

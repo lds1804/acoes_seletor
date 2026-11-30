@@ -156,33 +156,47 @@ object TtmReconstructor {
             priorTtm = null
         }
 
-        // Latest balance + prior-year balance + latest shares in one pass over annuals + rawQuarters
+        // Latest balance + prior-year balance + latest shares in direct zero-boxing scans
         var latestBalance: RawPeriod? = null
         var latestSharePeriod: RawPeriod? = null
         var latestDilutedPeriod: RawPeriod? = null
 
-        fun scanMeta(list: List<RawPeriod>) {
-            for (i in list.indices) {
-                val p = list[i]
-                if (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null) {
-                    if (latestBalance == null || p.periodEnd >= latestBalance!!.periodEnd) {
-                        latestBalance = p
-                    }
+        for (i in annuals.indices) {
+            val p = annuals[i]
+            if (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null) {
+                if (latestBalance == null || p.periodEnd >= latestBalance.periodEnd) {
+                    latestBalance = p
                 }
-                if (p.periodEndShares != null && p.periodEndShares > 0.0) {
-                    if (latestSharePeriod == null || p.periodEnd >= latestSharePeriod!!.periodEnd) {
-                        latestSharePeriod = p
-                    }
+            }
+            if (p.periodEndShares != null && p.periodEndShares > 0.0) {
+                if (latestSharePeriod == null || p.periodEnd >= latestSharePeriod.periodEnd) {
+                    latestSharePeriod = p
                 }
-                if (p.dilutedShares != null && p.dilutedShares > 0.0) {
-                    if (latestDilutedPeriod == null || p.periodEnd >= latestDilutedPeriod!!.periodEnd) {
-                        latestDilutedPeriod = p
-                    }
+            }
+            if (p.dilutedShares != null && p.dilutedShares > 0.0) {
+                if (latestDilutedPeriod == null || p.periodEnd >= latestDilutedPeriod.periodEnd) {
+                    latestDilutedPeriod = p
                 }
             }
         }
-        scanMeta(annuals)
-        scanMeta(rawQuarters)
+        for (i in rawQuarters.indices) {
+            val p = rawQuarters[i]
+            if (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null) {
+                if (latestBalance == null || p.periodEnd >= latestBalance.periodEnd) {
+                    latestBalance = p
+                }
+            }
+            if (p.periodEndShares != null && p.periodEndShares > 0.0) {
+                if (latestSharePeriod == null || p.periodEnd >= latestSharePeriod.periodEnd) {
+                    latestSharePeriod = p
+                }
+            }
+            if (p.dilutedShares != null && p.dilutedShares > 0.0) {
+                if (latestDilutedPeriod == null || p.periodEnd >= latestDilutedPeriod.periodEnd) {
+                    latestDilutedPeriod = p
+                }
+            }
+        }
 
         val priorYearBalance = findBalanceOneYearPrior(annuals, rawQuarters, latestBalance)
 
@@ -345,12 +359,10 @@ object TtmReconstructor {
         val q2 = quarters[start + 2]
         val q3 = quarters[start + 3]
         val end = q3.periodEnd
-        val canFallback = fallbackAnnual != null &&
-            (daysBetween(fallbackAnnual.periodEnd, end) ?: Long.MAX_VALUE) in 0L..400L
-
-        fun sum4(a: Double?, b: Double?, c: Double?, d: Double?, fb: Double?): Double? =
-            if (a != null && b != null && c != null && d != null) a + b + c + d
-            else if (canFallback) fb else null
+        // NEVER mix stale FY OCF/CapEx/SBC/dividends with a newer rolling 4Q TTM window.
+        // Only fall back to fallbackAnnual when it ends on the exact same period (<= 10d).
+        val endGap = fallbackAnnual?.let { daysBetween(it.periodEnd, end) }
+        val canFallback = endGap != null && abs(endGap) <= 10L
 
         var shSum = 0.0
         var shCnt = 0
@@ -367,18 +379,22 @@ object TtmReconstructor {
             periodEnd = end,
             label = quarterLabel(end),
             isQuarterly = true,
-            revenue = sum4(q0.revenue, q1.revenue, q2.revenue, q3.revenue, null),
-            ebit = sum4(q0.ebit, q1.ebit, q2.ebit, q3.ebit, null),
-            netIncome = sum4(q0.netIncome, q1.netIncome, q2.netIncome, q3.netIncome, null),
-            operatingCashFlow = sum4(q0.operatingCashFlow, q1.operatingCashFlow, q2.operatingCashFlow, q3.operatingCashFlow, fallbackAnnual?.operatingCashFlow),
-            capex = sum4(q0.capex, q1.capex, q2.capex, q3.capex, fallbackAnnual?.capex),
-            stockBasedCompensation = sum4(q0.stockBasedCompensation, q1.stockBasedCompensation, q2.stockBasedCompensation, q3.stockBasedCompensation, fallbackAnnual?.stockBasedCompensation),
-            dividendsPaid = sum4(q0.dividendsPaid, q1.dividendsPaid, q2.dividendsPaid, q3.dividendsPaid, fallbackAnnual?.dividendsPaid),
-            taxExpense = sum4(q0.taxExpense, q1.taxExpense, q2.taxExpense, q3.taxExpense, fallbackAnnual?.taxExpense),
-            pretaxIncome = sum4(q0.pretaxIncome, q1.pretaxIncome, q2.pretaxIncome, q3.pretaxIncome, fallbackAnnual?.pretaxIncome),
+            revenue = sum4(q0.revenue, q1.revenue, q2.revenue, q3.revenue, null, false),
+            ebit = sum4(q0.ebit, q1.ebit, q2.ebit, q3.ebit, null, false),
+            netIncome = sum4(q0.netIncome, q1.netIncome, q2.netIncome, q3.netIncome, null, false),
+            operatingCashFlow = sum4(q0.operatingCashFlow, q1.operatingCashFlow, q2.operatingCashFlow, q3.operatingCashFlow, fallbackAnnual?.operatingCashFlow, canFallback),
+            capex = sum4(q0.capex, q1.capex, q2.capex, q3.capex, fallbackAnnual?.capex, canFallback),
+            stockBasedCompensation = sum4(q0.stockBasedCompensation, q1.stockBasedCompensation, q2.stockBasedCompensation, q3.stockBasedCompensation, fallbackAnnual?.stockBasedCompensation, canFallback),
+            dividendsPaid = sum4(q0.dividendsPaid, q1.dividendsPaid, q2.dividendsPaid, q3.dividendsPaid, fallbackAnnual?.dividendsPaid, canFallback),
+            taxExpense = sum4(q0.taxExpense, q1.taxExpense, q2.taxExpense, q3.taxExpense, fallbackAnnual?.taxExpense, canFallback),
+            pretaxIncome = sum4(q0.pretaxIncome, q1.pretaxIncome, q2.pretaxIncome, q3.pretaxIncome, fallbackAnnual?.pretaxIncome, canFallback),
             dilutedShares = if (shCnt > 0) shSum / shCnt else null,
         )
     }
+
+    private fun sum4(a: Double?, b: Double?, c: Double?, d: Double?, fb: Double?, canFallback: Boolean): Double? =
+        if (a != null && b != null && c != null && d != null) a + b + c + d
+        else if (canFallback) fb else null
 
     private fun annualToWindow(p: RawPeriod, splits: List<SplitEvent>): TtmWindow {
         val adjDiluted = p.dilutedShares?.takeIf { it > 0.0 }
@@ -410,23 +426,32 @@ object TtmReconstructor {
         var best: RawPeriod? = null
         var bestDist = Long.MAX_VALUE
 
-        fun scan(list: List<RawPeriod>) {
-            for (i in list.indices) {
-                val b = list[i]
-                if (b.shareholdersEquity == null && b.totalDebt == null && b.cashAndEquivalents == null) continue
-                val d = isoToEpochDay(b.periodEnd) ?: continue
-                val days = latestDay - d
-                if (days in 300L..430L) {
-                    val dist = abs(days - 365L)
-                    if (dist < bestDist) {
-                        bestDist = dist
-                        best = b
-                    }
+        for (i in annuals.indices) {
+            val b = annuals[i]
+            if (b.shareholdersEquity == null && b.totalDebt == null && b.cashAndEquivalents == null) continue
+            val d = isoToEpochDay(b.periodEnd) ?: continue
+            val days = latestDay - d
+            if (days in 300L..430L) {
+                val dist = abs(days - 365L)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    best = b
                 }
             }
         }
-        scan(annuals)
-        scan(quarters)
+        for (i in quarters.indices) {
+            val b = quarters[i]
+            if (b.shareholdersEquity == null && b.totalDebt == null && b.cashAndEquivalents == null) continue
+            val d = isoToEpochDay(b.periodEnd) ?: continue
+            val days = latestDay - d
+            if (days in 300L..430L) {
+                val dist = abs(days - 365L)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    best = b
+                }
+            }
+        }
         return best
     }
 

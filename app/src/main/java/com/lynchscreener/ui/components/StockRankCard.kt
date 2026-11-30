@@ -186,9 +186,10 @@ fun StockRankCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // Row 3: Divided 5-column institutional metric strip (shows ROIC for non-financials)
-        val isFin = AssetClassClassifier.isFinancial(c.sector, c.subsector)
-        val showRoic = !isFin && c.roic != null
+        // Row 3: Divided 5-column institutional metric strip (shows ROIC for non-financials/non-REITs)
+        val isFinOrReit = AssetClassClassifier.isFinancial(c.sector, c.subsector) ||
+            AssetClassClassifier.isReit(c.sector, c.subsector)
+        val showRoic = !isFinOrReit && c.roic != null
         val profLabel = if (showRoic) "ROIC" else "ROE"
         val profValue = if (showRoic) c.roic else c.roe
 
@@ -216,9 +217,9 @@ fun StockRankCard(
             MetricDivider(colors.borderSubtle)
             val cc = c.cashConversion
             IndicatorValue(
-                label = if (cc != null && !isFin) "FCF/L" else "P/VP",
-                value = if (cc != null && !isFin) Formatters.percent(cc) else Formatters.ratio(c.pb),
-                valueColor = if (cc != null && !isFin && cc < 0.60) colors.scoreNeutral else Color.Unspecified,
+                label = if (cc != null && !isFinOrReit) "FCF/L" else "P/VP",
+                value = if (cc != null && !isFinOrReit) Formatters.percent(cc) else Formatters.ratio(c.pb),
+                valueColor = if (cc != null && !isFinOrReit && cc < 0.60) colors.scoreNeutral else Color.Unspecified,
                 modifier = Modifier.weight(1f).padding(start = 6.dp),
             )
             MetricDivider(colors.borderSubtle)

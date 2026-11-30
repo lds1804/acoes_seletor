@@ -1,6 +1,9 @@
 package com.lynchscreener
 
+import com.lynchscreener.data.local.entity.FinancialPeriodEntity
 import com.lynchscreener.data.remote.parser.CvmStreamParser
+import com.lynchscreener.data.remote.parser.SecEdgarStreamParser
+import com.lynchscreener.domain.CrossSectionalScorer
 import com.lynchscreener.domain.DataQualityGate
 import com.lynchscreener.domain.FundamentalMetricsCalculator
 import com.lynchscreener.domain.LynchScoringEngine
@@ -11,10 +14,12 @@ import com.lynchscreener.domain.model.CompanyScoringInput
 import com.lynchscreener.domain.model.Market
 import com.lynchscreener.domain.model.MarketSnapshot
 import com.lynchscreener.domain.model.PeriodType
+import com.lynchscreener.domain.model.QualityFlag
 import com.lynchscreener.domain.model.QualityStatus
 import com.lynchscreener.domain.model.RawPeriod
 import com.lynchscreener.domain.model.SplitEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -367,6 +372,181 @@ class AuditorFindingsTest {
             dfp.periodEndShares!!,
             itr.periodEndShares!!,
             1.0,
+        )
+    }
+
+    // ---------------------------------------------------------------------
+    // Hostile Audit Round 3 — Post-76bcaca / Post-d35c29e Findings
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun audit3_01_cvmStreamParser_itrQ2Q3DecumulatedDfcMustNotBeOverwrittenByIsolatedDreNulls() {
+        val dreCsv = """
+            CNPJ_CIA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;DT_RECEB;VERSAO;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-03-31;2024-05-02;1;MIL;3.01;Receita;8033304
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-03-31;2024-05-02;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;1327964
+            84.429.695/0001-11;ÚLTIMO;2024-04-01;2024-06-30;2024-07-31;1;MIL;3.01;Receita;9274426
+            84.429.695/0001-11;ÚLTIMO;2024-04-01;2024-06-30;2024-07-31;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;1441655
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-06-30;2024-07-31;1;MIL;3.01;Receita;17307730
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-06-30;2024-07-31;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;2769619
+            84.429.695/0001-11;ÚLTIMO;2024-07-01;2024-09-30;2024-10-30;1;MIL;3.01;Receita;9856935
+            84.429.695/0001-11;ÚLTIMO;2024-07-01;2024-09-30;2024-10-30;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;1578678
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-09-30;2024-10-30;1;MIL;3.01;Receita;27164665
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-09-30;2024-10-30;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;4348297
+        """.trimIndent()
+        val dfcCsv = """
+            CNPJ_CIA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;DT_RECEB;VERSAO;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-03-31;2024-05-02;1;MIL;6.01;Caixa Líquido Atividades Operacionais;1578370
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-03-31;2024-05-02;1;MIL;6.02.02;Aquisição de Imobilizado;-334447
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-06-30;2024-07-31;1;MIL;6.01;Caixa Líquido Atividades Operacionais;3078816
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-06-30;2024-07-31;1;MIL;6.02.02;Aquisição de Imobilizado;-707746
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-09-30;2024-10-30;1;MIL;6.01;Caixa Líquido Atividades Operacionais;4670283
+            84.429.695/0001-11;ÚLTIMO;2024-01-01;2024-09-30;2024-10-30;1;MIL;6.02.01;Aquisição de Imobilizado;-1123803
+        """.trimIndent()
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            for ((k, v) in mapOf("itr_cia_aberta_DRE_con_2024.csv" to dreCsv, "itr_cia_aberta_DFC_MI_con_2024.csv" to dfcCsv)) {
+                zos.putNextEntry(ZipEntry(k))
+                zos.write(v.toByteArray(StandardCharsets.ISO_8859_1))
+                zos.closeEntry()
+            }
+        }
+        val targets = mapOf("84.429.695/0001-11" to CvmStreamParser.TargetIssuer(listOf("WEGE3"), AssetClass.NON_FINANCIAL))
+        val parsed = CvmStreamParser.parseStatementZipStream(
+            ByteArrayInputStream(baos.toByteArray()),
+            targets,
+            isItr = true,
+        ).associateBy { it.periodEnd }
+
+        val q2 = parsed["2024-06-30"]!!
+        val q3 = parsed["2024-09-30"]!!
+        assertNotNull("Q2 isolated DRE must NOT overwrite decumulated YTD DFC OCF with null!", q2.operatingCashFlow)
+        assertNotNull("Q3 isolated DRE must NOT overwrite decumulated YTD DFC OCF with null!", q3.operatingCashFlow)
+        assertEquals(1_500_446_000.0, q2.operatingCashFlow!!, 1.0)
+        assertEquals(1_591_467_000.0, q3.operatingCashFlow!!, 1.0)
+    }
+
+    @Test
+    fun audit3_02_cvmStreamParser_cbav3ThousandSharesMustNotBypassPerSharePlausibilityCheck() {
+        // CBAV3 pattern: composicao_capital reports thousands (651,073), equity = R$3.78B,
+        // rev = R$8.17B, and DRE 3.99.01.01 reports EPS per thousand shares (-277.0), making
+        // epsAnchor / rawCapitalShares ~ 1.0 and bypassing eqPerShare > 500 check!
+        val dreCsv = """
+            CNPJ_CIA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;DT_RECEB;VERSAO;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            61.409.892/0001-73;ÚLTIMO;2024-01-01;2024-12-31;2025-03-10;1;MIL;3.01;Receita;8173649
+            61.409.892/0001-73;ÚLTIMO;2024-01-01;2024-12-31;2025-03-10;1;MIL;3.11;Lucro/Prejuízo Consolidado do Período;-180671
+            61.409.892/0001-73;ÚLTIMO;2024-01-01;2024-12-31;2025-03-10;1;MIL;3.99.01.01;ON;-277.0
+        """.trimIndent()
+        val bppCsv = """
+            CNPJ_CIA;ORDEM_EXERC;DT_FIM_EXERC;DT_RECEB;VERSAO;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            61.409.892/0001-73;ÚLTIMO;2024-12-31;2025-03-10;1;MIL;2.03;Patrimônio Líquido Consolidado;3784334
+        """.trimIndent()
+        val capCsv = "CNPJ_CIA;DT_REFER;QT_ACAO_TOTAL_CAP_INTEGRAL;QT_ACAO_TOTAL_TESOURARIA\n61.409.892/0001-73;2024-12-31;651073;0\n"
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            for ((k, v) in mapOf(
+                "dfp_cia_aberta_DRE_con_2024.csv" to dreCsv,
+                "dfp_cia_aberta_BPP_con_2024.csv" to bppCsv,
+                "dfp_cia_aberta_composicao_capital_2024.csv" to capCsv,
+            )) {
+                zos.putNextEntry(ZipEntry(k))
+                zos.write(v.toByteArray(StandardCharsets.ISO_8859_1))
+                zos.closeEntry()
+            }
+        }
+        val targets = mapOf("61.409.892/0001-73" to CvmStreamParser.TargetIssuer(listOf("CBAV3"), AssetClass.CYCLICAL))
+        val parsed = CvmStreamParser.parseStatementZipStream(ByteArrayInputStream(baos.toByteArray()), targets, isItr = false).single()
+        assertTrue(
+            "CBAV3 shares must normalize to ~651M (not 651k where equity/sh = BRL 5,812!): got ${parsed.periodEndShares}",
+            (parsed.periodEndShares ?: 0.0) > 100_000_000.0,
+        )
+    }
+
+    @Test
+    fun audit3_03_secEdgarStreamParser_mustNotSubtractYtdDilutedSharesOrMixSplitVintages() {
+        val json = """
+            {
+              "entityName": "SYNTH CORP",
+              "facts": {
+                "us-gaap": {
+                  "Revenues": { "units": { "USD": [
+                    {"start":"2022-02-01","end":"2023-01-29","val":26974000000,"form":"10-K","filed":"2023-02-24"},
+                    {"start":"2024-01-01","end":"2024-03-31","val":1000000000,"form":"10-Q","filed":"2024-05-01"},
+                    {"start":"2024-04-01","end":"2024-06-30","val":1100000000,"form":"10-Q","filed":"2024-08-01"}
+                  ]}},
+                  "NetIncomeLoss": { "units": { "USD": [
+                    {"start":"2022-02-01","end":"2023-01-29","val":4368000000,"form":"10-K","filed":"2023-02-24"},
+                    {"start":"2024-01-01","end":"2024-03-31","val":200000000,"form":"10-Q","filed":"2024-05-01"},
+                    {"start":"2024-04-01","end":"2024-06-30","val":220000000,"form":"10-Q","filed":"2024-08-01"}
+                  ]}},
+                  "WeightedAverageNumberOfDilutedSharesOutstanding": { "units": { "shares": [
+                    {"start":"2022-02-01","end":"2023-01-29","val":2507000000,"form":"10-K","filed":"2023-02-24"},
+                    {"start":"2022-02-01","end":"2023-01-29","val":25070000000,"form":"10-K","filed":"2025-02-26"},
+                    {"start":"2024-01-01","end":"2024-03-31","val":860000000,"form":"10-Q","filed":"2024-05-01"},
+                    {"start":"2024-01-01","end":"2024-06-30","val":861000000,"form":"10-Q","filed":"2024-08-01"}
+                  ]}}
+                },
+                "dei": {
+                  "EntityCommonStockSharesOutstanding": { "units": { "shares": [
+                    {"end":"2023-01-29","val":2466000000,"form":"10-K","filed":"2023-02-24"}
+                  ]}}
+                }
+              }
+            }
+        """.trimIndent()
+        val parsed = SecEdgarStreamParser.parseStream("NVDA_SYN", json.byteInputStream())
+        val fy23 = parsed.periods.single { it.periodType == FinancialPeriodEntity.PeriodType.ANNUAL && it.periodEnd == "2023-01-29" }
+        val q2 = parsed.periods.single { it.periodType == FinancialPeriodEntity.PeriodType.QUARTERLY && it.periodEnd == "2024-06-30" }
+
+        val basisRatio = fy23.dilutedShares!! / fy23.periodEndShares!!
+        assertTrue(
+            "FY2023 must NOT mix pre-split EntityCommonStockSharesOutstanding (${fy23.periodEndShares}) with post-split 2025-filed dilutedShares (${fy23.dilutedShares})!",
+            basisRatio < 1.35,
+        )
+        assertTrue(
+            "Q2 WeightedAverageNumberOfDilutedSharesOutstanding must NOT subtract Q1 from 6M YTD (got ${q2.dilutedShares})!",
+            (q2.dilutedShares ?: 0.0) > 500_000_000.0,
+        )
+    }
+
+    @Test
+    fun audit3_04_crossSectionalScorerAndQualityGate_reitRationalesAndEquityCheck() {
+        val reitPeriods = (2020..2024).map { yr ->
+            RawPeriod(
+                periodEnd = "$yr-12-31",
+                periodType = PeriodType.ANNUAL,
+                periodStart = "$yr-01-01",
+                filingDate = "${yr + 1}-02-20",
+                revenue = 5_000_000_000.0,
+                ebit = 1_500_000_000.0,
+                netIncome = 900_000_000.0,
+                shareholdersEquity = 10_000_000_000.0,
+                periodEndShares = 500_000_000.0,
+                dilutedShares = 500_000_000.0,
+                dividendsPaid = 600_000_000.0,
+            )
+        }
+        val reit = CompanyScoringInput(
+            ticker = "SPG_SYN",
+            market = Market.US,
+            sector = "Real Estate",
+            assetClass = AssetClass.REIT,
+            periods = reitPeriods,
+            snapshot = MarketSnapshot(price = 100.0, dividendYieldTtm = 0.05),
+        )
+        val eval = CrossSectionalScorer.evaluateUniverse(listOf(reit), asOfDate = "2025-04-30").single()
+        val profRationale = eval.components.first { it.key == "profitability" }.rationale
+        val qualRationale = eval.components.first { it.key == "quality" }.rationale
+
+        assertFalse("REIT profitability rationale must reflect ROE, not '$profRationale'", profRationale.contains("ROIC"))
+        assertFalse("REIT quality rationale must reflect Payout/Volatilidade, not '$qualRationale'", qualRationale.contains("FCF/Lucro"))
+
+        val noEqPeriods = reitPeriods.map { it.copy(shareholdersEquity = null) }
+        val noEqReit = reit.copy(ticker = "NOEQ_REIT", periods = noEqPeriods)
+        val noEqGate = DataQualityGate.evaluate(noEqReit, FundamentalMetricsCalculator.compute(noEqReit, asOfDate = "2025-04-30"))
+        assertTrue(
+            "REIT missing equity (P/VP & ROE impossible) must emit MISSING_EQUITY (got ${noEqGate.flags})",
+            QualityFlag.MISSING_EQUITY in noEqGate.flags,
         )
     }
 }

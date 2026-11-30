@@ -51,7 +51,7 @@ object DataQualityGate {
         if (metrics.ttmNetIncome == null) {
             flags.add(QualityFlag.MISSING_NET_INCOME)
         }
-        if (input.assetClass == AssetClass.FINANCIAL && metrics.latestEquity == null) {
+        if ((input.assetClass == AssetClass.FINANCIAL || input.assetClass == AssetClass.REIT) && metrics.latestEquity == null) {
             flags.add(QualityFlag.MISSING_EQUITY)
         }
         if (metrics.validAnnualCount < MIN_VALID_ANNUAL_YEARS) {
@@ -105,8 +105,15 @@ object DataQualityGate {
             flags.add(QualityFlag.NEGATIVE_TTM_EARNINGS)
         }
 
+        var hasQuarantine = false
+        for (i in 0 until flags.size) {
+            if (flags[i].quarantines) {
+                hasQuarantine = true
+                break
+            }
+        }
         val status = when {
-            flags.any { it.quarantines } -> QualityStatus.QUARANTINED
+            hasQuarantine -> QualityStatus.QUARANTINED
             flags.isNotEmpty() -> QualityStatus.WARNING
             else -> QualityStatus.VALID
         }

@@ -524,3 +524,184 @@ def test_audit2_06_br_and_us_quarterly_lack_restatement_history_in_pit_db() -> N
         f"Missing restatement history in lynch_pit.duckdb: BR_ANNUAL multi-version={br_ann_multi}, "
         f"US_QUARTERLY multi-version={us_q_multi} (both 0!)"
     )
+
+
+# ---------------------------------------------------------------------
+# Hostile Audit Round 3 — Post-76bcaca / Post-d35c29e Findings
+# ---------------------------------------------------------------------
+
+
+def test_audit3_01_cbav3_1000x_share_regression_bypassed_by_eps_ratio_check() -> None:
+    """CRÍTICO (Regressão 76bcaca/d35c29e): _normalize_cvm_shares short-circuits on
+    `0.5 <= eps_anchor / raw_cap_shares <= 2.0` BEFORE checking `eq_ps > 500 or rev_ps > 1000`.
+    In CBAV3 DFP 2024, composicao_capital reports thousands (651,073 -> 651.07M shares),
+    equity = R$ 3.78B (eq_ps = R$ 5,812/share!), rev = R$ 8.17B (rev_ps = R$ 12,554/share!),
+    but DRE 3.99.01.01 reports EPS per thousand shares (-277.0), causing marketCap to shrink
+    1000x to R$ 2.56M (P/S = 0.000313) on a R$ 25.3M/day liquid stock.
+    Note on test_finding_05: 9/10 tickers failing F05 (PDGR3, AGXY3, RPMG3, VVEO3, CTNM4,
+    TEKA4, MGEL4, AMOB3, FHER3) are genuine distressed/RJ microcaps with P/S < 0.05; ONLY
+    CBAV3 is a true 1000x parser regression introduced in 76bcaca/d35c29e.
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        row = con.execute(
+            """
+            SELECT fp.period_end_shares, fp.shareholders_equity, fp.revenue, ms.as_traded_price
+            FROM v_pit_financial_periods fp
+            JOIN v_pit_market_snapshots ms
+              ON ms.ticker = fp.ticker AND ms.rebalance_date = fp.rebalance_date
+            WHERE fp.ticker = 'CBAV3'
+              AND fp.rebalance_date = DATE '2025-04-30'
+              AND fp.period_type = 'ANNUAL'
+            ORDER BY fp.period_end DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    finally:
+        con.close()
+    assert row is not None
+    shares, eq, rev, px = row
+    eq_ps = eq / shares
+    mcap = shares * px
+    ps = mcap / rev
+    assert eq_ps <= 500.0 and ps >= 0.05, (
+        f"CBAV3 shares corrupted 1000x in 2024 DFP: shares={shares:,.0f}, "
+        f"eq_per_share=R${eq_ps:,.1f}, mcap=R${mcap:,.0f}, P/S={ps:.6f}!"
+    )
+
+
+def test_audit3_02_br_q2_q3_operating_cashflow_and_capex_wiped_to_null() -> None:
+    """CRÍTICO: CvmStreamParser & ingest.py place Q2/Q3 isolated DRE rows (68..112d, ocf=None)
+    into ytd_by_start alongside Q1..9M YTD DFC rows, then unconditionally overwrite
+    dec_dfc[period_end] with (None, None, None) when iterating Q2/Q3 period_start!
+    As a result, ~99% of B3 Q2 & Q3 filings in lynch_pit.duckdb (including WEGE3) have
+    operating_cash_flow=NULL & capex=NULL despite valid 6.01/6.02 YTD in CVM ITR ZIPs,
+    forcing TtmReconstructor to fall back to stale FY2024 OCF/CapEx on 2025-04-30.
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        wege = con.execute(
+            """
+            SELECT CAST(period_end AS VARCHAR), operating_cash_flow, capex
+            FROM raw_financial_periods
+            WHERE ticker = 'WEGE3' AND market = 'BR'
+              AND period_end IN (DATE '2024-06-30', DATE '2024-09-30')
+            ORDER BY period_end
+            """
+        ).fetchall()
+        q2_stats = con.execute(
+            """
+            SELECT COUNT(*), COUNT(operating_cash_flow), COUNT(capex)
+            FROM raw_financial_periods
+            WHERE market = 'BR' AND period_type = 'QUARTERLY' AND period_end = DATE '2024-06-30'
+            """
+        ).fetchone()
+    finally:
+        con.close()
+    assert len(wege) == 2
+    assert all(r[1] is not None and r[2] is not None for r in wege), (
+        f"WEGE3 2024 Q2/Q3 OCF & CapEx wiped to NULL: {wege} "
+        f"(universe 2024-06-30 non-null OCF={q2_stats[1]}/{q2_stats[0]}, CapEx={q2_stats[2]}/{q2_stats[0]})"
+    )
+
+
+def test_audit3_03_us_bluechips_quarantined_and_diluted_ytd_corrupted() -> None:
+    """CRÍTICO: SecEdgarStreamParser & ingest.py assemble tags independently by newest
+    filingDate (mixing post-split comparative dilutedShares 25.07B with pre-split
+    periodEndShares 2.47B on NVDA FY2023), quarantine legitimate M&A issuances (O),
+    fail to normalize million-unit dilutedShares (MCD=721.9), and apply YTD subtraction
+    to WeightedAverageNumberOfDilutedSharesOutstanding (A=355, AXP=861).
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        inputs = load_pit_inputs_from_duckdb(con, ["2025-04-30"], markets=("US",))[("US", "2025-04-30")]
+        broken_dil = con.execute(
+            """
+            SELECT ticker, CAST(period_end AS VARCHAR), period_type, period_end_shares, diluted_shares
+            FROM raw_financial_periods
+            WHERE market = 'US' AND period_end_shares > 1000000
+              AND diluted_shares > 0 AND diluted_shares < 100000
+            """
+        ).fetchall()
+    finally:
+        con.close()
+
+    scored = _score_single_request(inputs, as_of="2025-04-30")
+    falsely_quarantined = {
+        tk: scored[tk]["qualityFlags"]
+        for tk in ("NVDA", "AVGO", "ANET", "O", "MCD")
+        if scored.get(tk, {}).get("qualityStatus") == "QUARANTINED"
+    }
+    assert not falsely_quarantined and len(broken_dil) == 0, (
+        f"US SEC parser/gate defects: falsely_quarantined={falsely_quarantined}, "
+        f"corrupted tiny diluted_shares rows={len(broken_dil)} (sample={broken_dil[:5]})"
+    )
+
+
+def test_audit3_04_itub4_2018_penultimo_corruption_and_br_comparative_lag() -> None:
+    """ALTO (Regressão d35c29e): Adding PENÚLTIMO rows to BR DFP without restricting
+    composicao_capital/EPS contamination overwrote ITUB4 FY2018 with DFP 2019 PENÚLTIMO
+    (filed 2020-02-10, 9.77M shares instead of ~9.77B), collapsing ITUB4 7y robustGrowth
+    to -48.2%/yr (score 53) and injecting thousands of BR annual rows with lag > 365d.
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        itub_inputs = load_pit_inputs_from_duckdb(con, ["2025-04-30"], markets=("BR",))[("BR", "2025-04-30")]
+        gt_365 = con.execute(
+            """
+            SELECT COUNT(*) FROM raw_financial_periods
+            WHERE market = 'BR' AND period_type = 'ANNUAL'
+              AND DATE_DIFF('day', period_end, filing_date) > 365
+            """
+        ).fetchone()[0]
+    finally:
+        con.close()
+
+    itub_only = [c for c in itub_inputs if c["ticker"] == "ITUB4"]
+    out = _score_single_request(itub_only, as_of="2025-04-30")["ITUB4"]
+    g = out["robustGrowth"]
+    assert g is not None and g > -0.15 and gt_365 < 200, (
+        f"ITUB4 7y growth corrupted by PENÚLTIMO 2018 9.77M share glitch: robustGrowth={g}, "
+        f"BR annual rows with filing lag > 365d = {gt_365}"
+    )
+
+
+def test_audit3_05_value_traps_and_negative_cash_conversion_enter_br_top20() -> None:
+    """ALTO (Backtest Bloco 3): Candidate v7 has no cap/penalty for LOW_CASH_CONVERSION or
+    VALUE_TRAP, allowing stocks with negative 3y FCF conversion and VALUE_TRAP label
+    (e.g. LAVV3 -57%, CYRE3 -58%, MDNE3 -21%, AHEB3 #2 ALL_ELIGIBLE score 92, AZEV4 2022)
+    into the Top 20, worsening BR T+1 Operational Blowup Rate from 20.8% (v6) to 24.1% (v7).
+    """
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        br25 = load_pit_inputs_from_duckdb(con, ["2025-04-30"], markets=("BR",))[("BR", "2025-04-30")]
+        snaps = dict(
+            con.execute(
+                """
+                SELECT ticker, avg_daily_fin_vol_60d
+                FROM v_pit_market_snapshots
+                WHERE rebalance_date = DATE '2025-04-30' AND market = 'BR'
+                """
+            ).fetchall()
+        )
+    finally:
+        con.close()
+
+    scored = _score_single_request(br25, as_of="2025-04-30")
+    inv_elig = sorted(
+        [
+            c for c in scored.values()
+            if c["qualityStatus"] != "QUARANTINED"
+            and (snaps.get(c["ticker"]) or 0.0) >= 1_000_000.0
+        ],
+        key=lambda x: (-x["score"], x["ticker"]),
+    )[:20]
+    neg_cc = [
+        (c["ticker"], c["score"], round(c["cashConversion3y"], 3))
+        for c in inv_elig
+        if c.get("cashConversion3y") is not None and c["cashConversion3y"] < 0.0
+    ]
+    assert len(neg_cc) == 0, (
+        f"BR Investable Top 20 contains {len(neg_cc)} negative cash-conversion picks: {neg_cc}"
+    )
+

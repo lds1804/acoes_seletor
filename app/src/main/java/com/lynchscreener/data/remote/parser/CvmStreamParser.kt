@@ -162,12 +162,30 @@ object CvmStreamParser {
         var minorityEquity20309: Double? = null
         var controllersEquityDirect: Double? = null
 
-        // Cash flow (DFC_MI / DFC_MD)
+        // Cash flow (DFC_MI / DFC_MD) — keyed by CD_CONTA to prevent parent+child double counting
         var operatingCashFlow: Double? = null
-        var capexSum: Double = 0.0
-        var hasCapex: Boolean = false
-        var dividendsSum: Double = 0.0
-        var hasDividends: Boolean = false
+        val capexByCode = HashMap<String, Double>(4)
+        val dividendsByCode = HashMap<String, Double>(4)
+        // Per-share EPS from DRE 3.99 (unscaled R$/share) for pre-2020 share-count fallback
+        var dreEps: Double? = null
+        var dreEpsPriority: Int = Int.MAX_VALUE
+
+        fun recordEps(code: String, rawPerShare: Double) {
+            if (rawPerShare == 0.0 || !rawPerShare.isFinite()) return
+            val pri = when (code) {
+                "3.99.02.01" -> 1
+                "3.99.01.01" -> 2
+                else -> if (code.startsWith("3.99.02.")) 3 else if (code.startsWith("3.99.01.")) 4 else 9
+            }
+            if (pri < dreEpsPriority) {
+                dreEps = rawPerShare
+                dreEpsPriority = pri
+            }
+        }
+
+        fun resolvedCapex(): Double? = sumTopLevelAccounts(capexByCode)
+
+        fun resolvedDividends(): Double? = sumTopLevelAccounts(dividendsByCode)
 
         fun updateFilingMeta(date: String, version: String?) {
             if (date.isNotBlank() && date >= filingDate) {
@@ -379,10 +397,10 @@ object CvmStreamParser {
             val isFinancial = target.assetClass == AssetClass.FINANCIAL
 
             when (kind) {
-                StatementKind.DRE -> applyDreLine(acc, code, desc, value, isFinancial)
+                StatementKind.DRE -> applyDreLine(acc, code, desc, value, rawVal, isFinancial)
                 StatementKind.BPA -> if (!isFinancial) applyBpaLine(acc, code, value)
                 StatementKind.BPP -> applyBppLine(acc, code, desc, value, isFinancial)
-                StatementKind.DFC -> if (!isFinancial) applyDfcLine(acc, code, desc, value)
+                StatementKind.DFC -> applyDfcLine(acc, code, desc, value, isFinancial)
                 StatementKind.CAPITAL -> Unit
             }
         }
@@ -393,8 +411,13 @@ object CvmStreamParser {
         code: String,
         desc: String,
         value: Double,
+        rawUnscaledVal: Double,
         isFinancial: Boolean,
     ) {
+        if (code.startsWith("3.99.")) {
+            acc.recordEps(code, rawUnscaledVal)
+            return
+        }
         if (isFinancial) {
             // Banks (COSIF/CPC) and Insurers (SUSEP) use different account numbering (e.g. 3.09 or 3.13)
             if (code == "3.01" && acc.revenue == null) acc.revenue = value
@@ -458,20 +481,74 @@ object CvmStreamParser {
         }
     }
 
-    private fun applyDfcLine(acc: PeriodAccumulator, code: String, desc: String, value: Double) {
-        if (code == "6.01") {
-            acc.operatingCashFlow = value
-            return
-        }
-        if (code.startsWith("6.02.") && isCapexDescription(desc)) {
-            acc.capexSum += value
-            acc.hasCapex = true
-            return
+    private fun applyDfcLine(
+        acc: PeriodAccumulator,
+        code: String,
+        desc: String,
+        value: Double,
+        isFinancial: Boolean,
+    ) {
+        if (!isFinancial) {
+            if (code == "6.01") {
+                acc.operatingCashFlow = value
+                return
+            }
+            if (code.startsWith("6.02.") && isCapexDescription(desc)) {
+                acc.capexByCode[code] = value
+                return
+            }
         }
         if (code.startsWith("6.03.") && isDividendDescription(desc)) {
-            acc.dividendsSum += value
-            acc.hasDividends = true
+            acc.dividendsByCode[code] = value
         }
+    }
+
+    /**
+     * Sums matched DFC account lines while deduplicating parent + child hierarchies
+     * (e.g. keeps `6.02.01` and ignores its children `6.02.01.01`, `6.02.01.02`).
+     */
+    private fun sumTopLevelAccounts(byCode: Map<String, Double>): Double? {
+        if (byCode.isEmpty()) return null
+        val keys = byCode.keys
+        var sum = 0.0
+        for ((code, v) in byCode) {
+            var hasAncestor = false
+            for (other in keys) {
+                if (other.length < code.length && code.startsWith(other) && code[other.length] == '.') {
+                    hasAncestor = true
+                    break
+                }
+            }
+            if (!hasAncestor) sum += v
+        }
+        return sum
+    }
+
+    /**
+     * Normalizes CVM `composicao_capital` shares (some issuers report in thousands without
+     * `ESCALA_MOEDA`) and falls back to audited DRE 3.99 EPS when `composicao_capital` is absent.
+     */
+    private fun normalizeCvmShares(
+        rawCapitalShares: Double?,
+        revenue: Double?,
+        equity: Double?,
+        netIncome: Double?,
+        dreEps: Double?,
+    ): Double? {
+        if (rawCapitalShares != null && rawCapitalShares > 0.0) {
+            val eqPerShare = if (equity != null && equity > 0.0) equity / rawCapitalShares else 0.0
+            val revPerShare = if (revenue != null && revenue > 0.0) revenue / rawCapitalShares else 0.0
+            return if (eqPerShare > 500.0 || revPerShare > 1000.0) {
+                rawCapitalShares * 1000.0
+            } else {
+                rawCapitalShares
+            }
+        }
+        if (netIncome != null && dreEps != null && dreEps != 0.0 && (netIncome * dreEps) > 0.0) {
+            val derived = abs(netIncome / dreEps)
+            if (derived.isFinite() && derived > 0.0) return derived
+        }
+        return null
     }
 
     private fun isCapexDescription(desc: String): Boolean {
@@ -512,10 +589,20 @@ object CvmStreamParser {
             val target = targetsByCnpj[cnpj] ?: continue
             val f = chosenFlow[ce]
             val b = chosenBal[ce]
-            val shares = capitalShares[ce]
+            val ni = f?.resolvedNetIncome()
+            val eq = b?.resolvedEquity()
+            val shares = normalizeCvmShares(
+                rawCapitalShares = capitalShares[ce],
+                revenue = f?.revenue,
+                equity = eq,
+                netIncome = ni,
+                dreEps = f?.dreEps,
+            )
             val basis = f?.basis ?: b?.basis ?: "CON"
             val filing = maxOf(f?.filingDate.orEmpty(), b?.filingDate.orEmpty()).ifBlank { end }
             val version = f?.filingVersion ?: b?.filingVersion
+            val capexVal = f?.resolvedCapex()
+            val divVal = f?.resolvedDividends()?.let { abs(it) }
 
             for (ticker in target.tickers) {
                 out.add(
@@ -529,17 +616,17 @@ object CvmStreamParser {
                         accountingBasis = basis,
                         revenue = f?.revenue,
                         ebit = f?.ebit,
-                        netIncome = f?.resolvedNetIncome(),
+                        netIncome = ni,
                         operatingCashFlow = f?.operatingCashFlow,
-                        capex = if (f != null && f.hasCapex) f.capexSum else null,
+                        capex = capexVal,
                         stockBasedCompensation = null,
                         totalDebt = b?.resolvedDebt(),
                         cashAndEquivalents = b?.resolvedCash(),
-                        shareholdersEquity = b?.resolvedEquity(),
+                        shareholdersEquity = eq,
                         minorityInterest = b?.minorityEquity20309,
                         periodEndShares = shares,
                         dilutedShares = shares,
-                        dividendsPaid = if (f != null && f.hasDividends) abs(f.dividendsSum) else null,
+                        dividendsPaid = divVal,
                         taxExpense = f?.taxExpense,
                         pretaxIncome = f?.pretaxIncome,
                         source = FinancialPeriodEntity.Source.CVM_DFP,
@@ -599,8 +686,8 @@ object CvmStreamParser {
                         // Q1: YTD IS isolated Q1
                         decumulatedDfc[curr.periodEnd] = Triple(
                             curr.operatingCashFlow,
-                            if (curr.hasCapex) curr.capexSum else null,
-                            if (curr.hasDividends) abs(curr.dividendsSum) else null,
+                            curr.resolvedCapex(),
+                            curr.resolvedDividends()?.let { abs(it) },
                         )
                     } else if (prev != null) {
                         val step = TtmReconstructor.daysBetween(prev.periodEnd, curr.periodEnd) ?: continue
@@ -608,8 +695,12 @@ object CvmStreamParser {
                         val ocf = if (curr.operatingCashFlow != null && prev.operatingCashFlow != null) {
                             curr.operatingCashFlow!! - prev.operatingCashFlow!!
                         } else null
-                        val capex = if (curr.hasCapex && prev.hasCapex) curr.capexSum - prev.capexSum else null
-                        val div = if (curr.hasDividends && prev.hasDividends) abs(curr.dividendsSum - prev.dividendsSum) else null
+                        val currCapex = curr.resolvedCapex()
+                        val prevCapex = prev.resolvedCapex()
+                        val capex = if (currCapex != null && prevCapex != null) currCapex - prevCapex else null
+                        val currDiv = curr.resolvedDividends()
+                        val prevDiv = prev.resolvedDividends()
+                        val div = if (currDiv != null && prevDiv != null) abs(currDiv - prevDiv) else null
                         decumulatedDfc[curr.periodEnd] = Triple(ocf, capex, div)
 
                         if (!isolatedByEnd.containsKey(curr.periodEnd)) {
@@ -637,8 +728,18 @@ object CvmStreamParser {
                 val f = isolatedByEnd[end] ?: decumulatedDre[end] ?: continue
                 val b = chosenBal[cnpj to end]
                 val dfc = decumulatedDfc[end]
-                val shares = capitalShares[cnpj to end]
+                val ni = f.resolvedNetIncome()
+                val eq = b?.resolvedEquity()
+                val shares = normalizeCvmShares(
+                    rawCapitalShares = capitalShares[cnpj to end],
+                    revenue = f.revenue,
+                    equity = eq,
+                    netIncome = ni,
+                    dreEps = f.dreEps,
+                )
                 val filing = maxOf(f.filingDate, b?.filingDate.orEmpty()).ifBlank { end }
+                val capexVal = dfc?.second ?: f.resolvedCapex()
+                val divVal = dfc?.third ?: f.resolvedDividends()?.let { abs(it) }
 
                 for (ticker in target.tickers) {
                     out.add(
@@ -652,17 +753,17 @@ object CvmStreamParser {
                             accountingBasis = basis,
                             revenue = f.revenue,
                             ebit = f.ebit,
-                            netIncome = f.resolvedNetIncome(),
+                            netIncome = ni,
                             operatingCashFlow = dfc?.first ?: f.operatingCashFlow,
-                            capex = dfc?.second ?: if (f.hasCapex) f.capexSum else null,
+                            capex = capexVal,
                             stockBasedCompensation = null,
                             totalDebt = b?.resolvedDebt(),
                             cashAndEquivalents = b?.resolvedCash(),
-                            shareholdersEquity = b?.resolvedEquity(),
+                            shareholdersEquity = eq,
                             minorityInterest = b?.minorityEquity20309,
                             periodEndShares = shares,
                             dilutedShares = shares,
-                            dividendsPaid = dfc?.third ?: if (f.hasDividends) abs(f.dividendsSum) else null,
+                            dividendsPaid = divVal,
                             taxExpense = f.taxExpense,
                             pretaxIncome = f.pretaxIncome,
                             source = FinancialPeriodEntity.Source.CVM_ITR,

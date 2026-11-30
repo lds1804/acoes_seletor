@@ -63,9 +63,10 @@ object DataQualityGate {
             flags.add(QualityFlag.IDENTITY_MISMATCH)
         }
 
-        // Unadjusted split/reverse-split detector: >50% consecutive annual share jump
+        // Unadjusted split/reverse-split detector: symmetric >= 1.50x ratio (catches 2:1 reverse split!)
+        // OR >= 35% mismatch between periodEndShares and dilutedShares (catches 1000x XBRL scale bugs).
         val maxJump = metrics.maxConsecutiveShareJump
-        if (maxJump != null && maxJump > MAX_UNADJUSTED_SHARE_JUMP) {
+        if ((maxJump != null && maxJump >= MAX_UNADJUSTED_SHARE_JUMP) || metrics.hasShareBasisMismatch) {
             flags.add(QualityFlag.UNADJUSTED_SHARE_JUMP)
         }
 

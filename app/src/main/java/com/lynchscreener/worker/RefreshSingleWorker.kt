@@ -7,8 +7,8 @@ import com.lynchscreener.data.remote.FundamentusClient
 import com.lynchscreener.data.remote.PriceClient
 import com.lynchscreener.data.remote.SecClient
 import com.lynchscreener.data.remote.parser.FundamentusParser
-import com.lynchscreener.data.remote.parser.SecCompanyFactsParser
 import com.lynchscreener.data.repository.AssetRepository
+import com.lynchscreener.data.repository.ScreenerRepository
 import com.lynchscreener.domain.model.Market
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -26,6 +26,7 @@ class RefreshSingleWorker(
     private val fundamentusClient: FundamentusClient,
     private val secClient: SecClient,
     private val repository: AssetRepository,
+    private val screenerRepository: ScreenerRepository? = null,
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
@@ -48,10 +49,20 @@ class RefreshSingleWorker(
                     }
                     Market.US -> {
                         val cik = repository.getAsset(ticker)?.cik
-                        if (cik != null) {
-                            val raw = secClient.fetchCompanyFacts(cik)
-                            val sec = SecCompanyFactsParser.parse(raw)
-                            repository.applySecFundamentals(ticker, sec)
+                        val sr = screenerRepository
+                        if (cik != null && sr != null) {
+                            val parsed = secClient.streamCompanyFacts(
+                                ticker = ticker,
+                                cik = cik,
+                                cacheDao = sr.httpCacheDao,
+                            )
+                            if (parsed != null && parsed.periods.isNotEmpty()) {
+                                sr.saveFinancialPeriods(parsed.periods, setOf(ticker))
+                                sr.recomputeMarket(Market.US)
+                                true
+                            } else {
+                                parsed == null // 304 Not Modified = up-to-date
+                            }
                         } else {
                             false
                         }

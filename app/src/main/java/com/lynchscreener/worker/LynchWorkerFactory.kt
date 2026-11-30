@@ -58,6 +58,7 @@ class LynchWorkerFactory(private val container: AppContainer) : WorkerFactory() 
                 container.fundamentusClient,
                 container.secClient,
                 container.repository,
+                container.screenerRepository,
             )
 
         CvmEarningsWorker::class.java.name ->

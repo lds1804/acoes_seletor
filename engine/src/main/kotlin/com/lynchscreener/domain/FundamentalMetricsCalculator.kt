@@ -82,6 +82,7 @@ object FundamentalMetricsCalculator {
         val latestDebt: Double?,
         val latestCash: Double?,
         val maxConsecutiveShareJump: Double?,
+        val hasShareBasisMismatch: Boolean = false,
         val annualNetIncomeHistory: Map<Int, Double>,
     )
 
@@ -216,8 +217,10 @@ object FundamentalMetricsCalculator {
         var netMarginCnt = 0
 
         var prevShares = Double.NaN
+        var prevPeriodEndShares = Double.NaN
         var maxShareJump = 0.0
         var hasShareJump = false
+        var hasShareBasisMismatch = false
         var baseShare3y = Double.NaN
         var baseShare3yEnd = ""
         var lastShare = Double.NaN
@@ -236,12 +239,31 @@ object FundamentalMetricsCalculator {
                 if (yr != null) annualHistory[yr] = ni
             }
 
-            // Split-adjusted shares for jump & 3y dilution
-            val rawSh = p.dilutedShares ?: p.periodEndShares
+            // Split-adjusted shares for symmetric jump, periodEnd vs diluted mismatch, & 3y dilution
+            val splitFac = TtmReconstructor.cumulativeSplitFactorForPeriod(p, splits)
+            val peSh = p.periodEndShares?.takeIf { it > 0.0 }
+            val dilSh = p.dilutedShares?.takeIf { it > 0.0 }
+            if (peSh != null && dilSh != null) {
+                val basisRatio = if (peSh >= dilSh) peSh / dilSh else dilSh / peSh
+                if (basisRatio >= 1.35) hasShareBasisMismatch = true
+            }
+            if (peSh != null) {
+                val adjPeSh = peSh * splitFac
+                if (!prevPeriodEndShares.isNaN()) {
+                    val ratio = if (adjPeSh >= prevPeriodEndShares) adjPeSh / prevPeriodEndShares else prevPeriodEndShares / adjPeSh
+                    val jump = ratio - 1.0
+                    if (jump > maxShareJump) maxShareJump = jump
+                    hasShareJump = true
+                }
+                prevPeriodEndShares = adjPeSh
+            }
+
+            val rawSh = dilSh ?: peSh
             if (rawSh != null && rawSh > 0.0) {
-                val adjSh = rawSh * TtmReconstructor.cumulativeSplitFactor(p.periodEnd, splits)
+                val adjSh = rawSh * splitFac
                 if (!prevShares.isNaN()) {
-                    val jump = abs(adjSh / prevShares - 1.0)
+                    val ratio = if (adjSh >= prevShares) adjSh / prevShares else prevShares / adjSh
+                    val jump = ratio - 1.0
                     if (jump > maxShareJump) maxShareJump = jump
                     hasShareJump = true
                 }
@@ -400,6 +422,47 @@ object FundamentalMetricsCalculator {
         } else {
             null
         }
+        // Also check share jumps between latest annual and newer quarters / snapshot.sharesOutstanding
+        val latestAnnEnd = if (nAnn > 0) annuals[nAnn - 1].periodEnd else ""
+        val quarters = series.quarters
+        for (qi in quarters.indices) {
+            val q = quarters[qi]
+            if (q.periodEnd <= latestAnnEnd) continue
+            val qFac = TtmReconstructor.cumulativeSplitFactorForPeriod(q, splits)
+            val qPe = q.periodEndShares?.takeIf { it > 0.0 }
+            val qDil = q.dilutedShares?.takeIf { it > 0.0 }
+            if (qPe != null && qDil != null) {
+                val r = if (qPe >= qDil) qPe / qDil else qDil / qPe
+                if (r >= 1.35) hasShareBasisMismatch = true
+            }
+            val qRaw = qDil ?: qPe
+            if (qRaw != null) {
+                val adjQ = qRaw * qFac
+                if (!prevShares.isNaN()) {
+                    val r = if (adjQ >= prevShares) adjQ / prevShares else prevShares / adjQ
+                    val jump = r - 1.0
+                    if (jump > maxShareJump) maxShareJump = jump
+                    hasShareJump = true
+                }
+                prevShares = adjQ
+            }
+        }
+        val snapSh = input.snapshot.sharesOutstanding?.takeIf { it > 0.0 && it.isFinite() }
+        if (snapSh != null && !prevShares.isNaN()) {
+            val r = if (snapSh >= prevShares) snapSh / prevShares else prevShares / snapSh
+            val jump = r - 1.0
+            if (jump > maxShareJump) maxShareJump = jump
+            hasShareJump = true
+        }
+        if (series.latestPeriodEndShares != null && series.latestDilutedShares != null &&
+            series.latestPeriodEndShares > 0.0 && series.latestDilutedShares > 0.0
+        ) {
+            val a = series.latestPeriodEndShares
+            val b = series.latestDilutedShares
+            val r = if (a >= b) a / b else b / a
+            if (r >= 1.35) hasShareBasisMismatch = true
+        }
+
         val maxConsecutiveShareJump = if (hasShareJump) maxShareJump else null
 
         val medianOpMargin = medianArray(opMarginBuf, opMarginCnt)
@@ -492,6 +555,7 @@ object FundamentalMetricsCalculator {
             latestDebt = debt,
             latestCash = cash,
             maxConsecutiveShareJump = maxConsecutiveShareJump,
+            hasShareBasisMismatch = hasShareBasisMismatch,
             annualNetIncomeHistory = annualHistory,
         )
     }
@@ -533,28 +597,46 @@ object FundamentalMetricsCalculator {
         if (total < 3) return null
         val win = growthWindowYears.coerceIn(3, 10)
         val startIdx = (total - win).coerceAtLeast(0)
-        val firstDay = TtmReconstructor.isoToEpochDay(annuals[startIdx].periodEnd) ?: return null
+
+        // Basis consistency guard: NEVER mix raw netIncome with per-share EPS in the same
+        // log-linear regression! Use EPS only across periods that have valid share counts
+        // (when >= 3 share-bearing periods exist); otherwise regress raw netIncome consistently.
+        var niCount = 0
+        var shareBearingCount = 0
+        for (i in startIdx until total) {
+            val p = annuals[i]
+            if (p.netIncome == null) continue
+            niCount++
+            val sh = p.dilutedShares ?: p.periodEndShares
+            if (sh != null && sh > 0.0) shareBearingCount++
+        }
+        if (niCount < 3) return null
+        val useEpsMode = shareBearingCount >= 3
 
         val xs = DoubleArray(win)
         val ys = DoubleArray(win)
-        val allEps = DoubleArray(win)
+        val allSeries = DoubleArray(win)
         var posCnt = 0
         var allCnt = 0
+        var firstDay = Long.MIN_VALUE
 
         for (i in startIdx until total) {
             val p = annuals[i]
             val ni = p.netIncome ?: continue
-            val rawSh = p.dilutedShares ?: p.periodEndShares
-            val perShare = if (rawSh != null && rawSh > 0.0) {
-                ni / (rawSh * TtmReconstructor.cumulativeSplitFactor(p.periodEnd, splits))
+            val value: Double
+            if (useEpsMode) {
+                val rawSh = p.dilutedShares ?: p.periodEndShares
+                if (rawSh == null || rawSh <= 0.0) continue
+                value = ni / (rawSh * TtmReconstructor.cumulativeSplitFactorForPeriod(p, splits))
             } else {
-                ni
+                value = ni
             }
-            allEps[allCnt++] = perShare
-            if (perShare > 0.0) {
+            allSeries[allCnt++] = value
+            if (value > 0.0) {
                 val day = TtmReconstructor.isoToEpochDay(p.periodEnd) ?: continue
+                if (firstDay == Long.MIN_VALUE) firstDay = day
                 xs[posCnt] = (day - firstDay) / 365.25
-                ys[posCnt] = ln(perShare)
+                ys[posCnt] = ln(value)
                 posCnt++
             }
         }
@@ -584,9 +666,9 @@ object FundamentalMetricsCalculator {
         val yoyBuf = DoubleArray((win - 1).coerceAtLeast(1))
         var yoyCnt = 0
         for (k in 1 until allCnt) {
-            val prev = allEps[k - 1]
+            val prev = allSeries[k - 1]
             if (prev > 0.0) {
-                yoyBuf[yoyCnt++] = ((allEps[k] / prev) - 1.0).coerceIn(-0.60, 1.00)
+                yoyBuf[yoyCnt++] = ((allSeries[k] / prev) - 1.0).coerceIn(-0.60, 1.00)
             }
         }
         return medianArray(yoyBuf, yoyCnt)

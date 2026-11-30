@@ -45,7 +45,7 @@ object CrossSectionalScorer {
     const val SECTOR_SHRINKAGE_K = 8.0
     const val CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE = 95.0
     const val LOSS_MAKING_SCORE_CAP = 35
-    const val INCOMPLETE_DATA_SCORE_CAP = 68
+    const val INCOMPLETE_DATA_SCORE_CAP = 60
     const val MIN_FULL_SCORE_COVERAGE = 0.70
     const val MISSING_METRIC_PRIOR_WEIGHT = 0.5
     const val LEVERED_BUYBACK_DEBT_LIMIT = 2.5
@@ -198,6 +198,12 @@ object CrossSectionalScorer {
         val pEarnVol = pool(true) { it.earningsVolatility }
         val pPayoutCoh = pool(true) { it.payoutCoherence }
 
+        val valArr = DoubleArray(n) { Double.NaN }
+        val profArr = DoubleArray(n) { Double.NaN }
+        val growArr = DoubleArray(n) { Double.NaN }
+        val qualArr = DoubleArray(n) { Double.NaN }
+        val covArr = DoubleArray(n)
+
         for (i in 0 until n) {
             val r = eligible[i]
             val m = r.metrics
@@ -234,13 +240,13 @@ object CrossSectionalScorer {
                 return (s + priorW * 50.0) / (c + priorW)
             }
 
-            val valPct = when (ac) {
+            valArr[i] = when (ac) {
                 AssetClass.NON_FINANCIAL -> avg3(pEvEbit[i], pFcfYield[i], pPegy[i])
                 AssetClass.FINANCIAL -> avg3(pPbAdjRoe[i], pPe[i], pDy[i])
                 AssetClass.CYCLICAL -> avg2(pEvNormEbit[i], pPeNorm[i])
             }
 
-            val profPct = when (ac) {
+            profArr[i] = when (ac) {
                 AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> {
                     val r1 = if (m.isCapitalNegativeCompounder) CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE else pRoic[i]
                     val r2 = if (m.isCapitalNegativeCompounder) CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE else pRoic3y[i]
@@ -249,19 +255,39 @@ object CrossSectionalScorer {
                 AssetClass.FINANCIAL -> avg3(pRoe[i], pRoe3y[i], pRoeStd[i])
             }
 
-            val growPct = when (ac) {
+            growArr[i] = when (ac) {
                 AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> avg3(pGrowth[i], pRevYoY[i], pMarginDelta[i])
                 AssetClass.FINANCIAL ->
                     if (!pRevYoY[i].isNaN()) avg3(pGrowth[i], pEarnYoY[i], pRevYoY[i])
                     else avg2(pGrowth[i], pEarnYoY[i])
             }
 
-            val qualPct = when (ac) {
+            qualArr[i] = when (ac) {
                 AssetClass.NON_FINANCIAL, AssetClass.CYCLICAL -> avg3(pCashConv[i], pDilution[i], pNetDebtEbit[i])
                 AssetClass.FINANCIAL -> avg3(pProfitConsist[i], pEarnVol[i], pPayoutCoh[i])
             }
 
-            val coverage = if (expectedMetrics > 0) availableMetrics.toDouble() / expectedMetrics.toDouble() else 0.0
+            covArr[i] = if (expectedMetrics > 0) availableMetrics.toDouble() / expectedMetrics.toDouble() else 0.0
+        }
+
+        // Re-rank each pillar to uniform [0, 100] within each AssetClass (when >= 4 peers):
+        // guarantees true equal 25% variance across all 4 pillars and fair cross-class competition
+        // (prevents 2-metric Profitability from dominating 3-metric Growth/Quality and prevents
+        // FINANCIAL score compression).
+        reRankPillarWithinClass(valArr, classIds, classCounts, classPos)
+        reRankPillarWithinClass(profArr, classIds, classCounts, classPos)
+        reRankPillarWithinClass(growArr, classIds, classCounts, classPos)
+        reRankPillarWithinClass(qualArr, classIds, classCounts, classPos)
+
+        for (i in 0 until n) {
+            val r = eligible[i]
+            val m = r.metrics
+            val ac = r.input.assetClass
+            val valPct = valArr[i]
+            val profPct = profArr[i]
+            val growPct = growArr[i]
+            val qualPct = qualArr[i]
+            val coverage = covArr[i]
 
             val valPts = if (valPct.isNaN()) 0.0 else (valPct / 100.0) * PILLAR_WEIGHT
             val profPts = if (profPct.isNaN()) 0.0 else (profPct / 100.0) * PILLAR_WEIGHT
@@ -375,6 +401,44 @@ object CrossSectionalScorer {
                 metrics = m,
                 components = comps,
             )
+        }
+    }
+
+    private fun reRankPillarWithinClass(
+        pillar: DoubleArray,
+        classIds: IntArray,
+        classCounts: IntArray,
+        classPos: IntArray,
+    ) {
+        val n = pillar.size
+        val numClasses = classCounts.size
+        Arrays.fill(classCounts, 0)
+        for (i in 0 until n) {
+            if (!pillar[i].isNaN()) classCounts[classIds[i]]++
+        }
+        val pools = arrayOfNulls<DoubleArray>(numClasses)
+        for (c in 0 until numClasses) {
+            if (classCounts[c] >= 4) pools[c] = DoubleArray(classCounts[c])
+        }
+        Arrays.fill(classPos, 0)
+        for (i in 0 until n) {
+            val v = pillar[i]
+            if (v.isNaN()) continue
+            val c = classIds[i]
+            val arr = pools[c]
+            if (arr != null) arr[classPos[c]++] = v
+        }
+        for (c in 0 until numClasses) {
+            val arr = pools[c]
+            if (arr != null) Arrays.sort(arr)
+        }
+        for (i in 0 until n) {
+            val v = pillar[i]
+            if (v.isNaN()) continue
+            val arr = pools[classIds[i]]
+            if (arr != null) {
+                pillar[i] = percentileInSorted(arr, arr.size, v, lowerIsBetter = false)
+            }
         }
     }
 

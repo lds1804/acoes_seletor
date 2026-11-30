@@ -74,6 +74,22 @@ object TtmReconstructor {
         return factor
     }
 
+    /**
+     * Split factor for a specific [RawPeriod], accounting for GAAP/IFRS post-split
+     * restatement: filings submitted AFTER a split (`split.date <= filingDate`) already
+     * report share counts on the post-split basis, so only splits strictly after
+     * `max(periodEnd, filingDate)` are applied.
+     */
+    fun cumulativeSplitFactorForPeriod(period: RawPeriod, splits: List<SplitEvent>): Double {
+        if (splits.isEmpty()) return 1.0
+        val refDate = if (period.filingDate.isNotBlank() && period.filingDate >= period.periodEnd) {
+            period.filingDate
+        } else {
+            period.periodEnd
+        }
+        return cumulativeSplitFactor(refDate, splits)
+    }
+
     fun reconstruct(
         rawPeriods: List<RawPeriod>,
         splits: List<SplitEvent> = emptyList(),
@@ -126,7 +142,10 @@ object TtmReconstructor {
             val prior4QStart = findContiguous4QStart(quarters, quarters.size - 4)
             priorTtm = when {
                 prior4QStart >= 0 -> sumQuarters(quarters, prior4QStart, splits, fallbackAnnual = null)
-                latestAnnual != null -> annualToWindow(latestAnnual, splits)
+                latestAnnual != null -> {
+                    val gap = daysBetween(latestAnnual.periodEnd, currentTtm.periodEnd)
+                    if (gap != null && gap in 330L..400L) annualToWindow(latestAnnual, splits) else null
+                }
                 else -> null
             }
         } else if (latestAnnual != null) {
@@ -168,10 +187,10 @@ object TtmReconstructor {
         val priorYearBalance = findBalanceOneYearPrior(annuals, rawQuarters, latestBalance)
 
         val latestPeriodEndShares = latestSharePeriod?.let {
-            it.periodEndShares!! * cumulativeSplitFactor(it.periodEnd, splits)
+            it.periodEndShares!! * cumulativeSplitFactorForPeriod(it, splits)
         }
         val latestDilutedShares = latestDilutedPeriod?.let {
-            it.dilutedShares!! * cumulativeSplitFactor(it.periodEnd, splits)
+            it.dilutedShares!! * cumulativeSplitFactorForPeriod(it, splits)
         }
 
         return ReconstructedSeries(
@@ -339,7 +358,7 @@ object TtmReconstructor {
             val q = quarters[idx]
             val sh = q.dilutedShares
             if (sh != null && sh > 0.0) {
-                shSum += sh * cumulativeSplitFactor(q.periodEnd, splits)
+                shSum += sh * cumulativeSplitFactorForPeriod(q, splits)
                 shCnt++
             }
         }
@@ -363,7 +382,7 @@ object TtmReconstructor {
 
     private fun annualToWindow(p: RawPeriod, splits: List<SplitEvent>): TtmWindow {
         val adjDiluted = p.dilutedShares?.takeIf { it > 0.0 }
-            ?.times(cumulativeSplitFactor(p.periodEnd, splits))
+            ?.times(cumulativeSplitFactorForPeriod(p, splits))
         return TtmWindow(
             periodEnd = p.periodEnd,
             label = "FY${p.periodEnd.substring(0, minOf(4, p.periodEnd.length))}",

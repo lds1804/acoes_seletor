@@ -1,5 +1,6 @@
 package com.lynchscreener.domain
 
+import com.lynchscreener.domain.model.CompanyScoringInput
 import com.lynchscreener.domain.model.Financials
 import com.lynchscreener.domain.model.LynchCategory
 import com.lynchscreener.domain.model.LynchFlag
@@ -213,7 +214,24 @@ class LynchScoringEngine {
     }
 
     // ---------------------------------------------------------------------
-    // Public API
+    // Public API — v7 Quant-Fundamental Universe Scoring
+    // ---------------------------------------------------------------------
+
+    /**
+     * Evaluates an entire universe of raw accounting histories through
+     * [DataQualityGate] and the 4-pillar equal-weight (25% each) continuous
+     * cross-sectional percentile engine.
+     *
+     * @param asOfDate optional point-in-time cutoff (`YYYY-MM-DD`) filtering out
+     *   any filing with `filingDate > asOfDate` to prevent look-ahead bias.
+     */
+    fun scoreUniverse(
+        inputs: List<CompanyScoringInput>,
+        asOfDate: String? = null,
+    ): List<ScreenerEvaluation> = CrossSectionalScorer.evaluateUniverse(inputs, asOfDate)
+
+    // ---------------------------------------------------------------------
+    // Legacy single-company API (kept until Phase 2 repository cutover)
     // ---------------------------------------------------------------------
 
     fun score(financials: Financials): LynchScore {

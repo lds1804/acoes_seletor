@@ -78,6 +78,15 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests.all { test ->
+            test.testLogging {
+                events("passed", "skipped", "failed")
+                showStandardStreams = true
+            }
+        }
+    }
 }
 
 ksp {
@@ -118,6 +127,7 @@ dependencies {
     // Network + parsing
     implementation(libs.okhttp)
     implementation(libs.jsoup)
+    implementation(libs.gson)
     implementation(libs.kotlinx.serialization.json)
 
     // Tests

@@ -93,8 +93,11 @@ object FundamentalMetricsCalculator {
     ): ComputedMetrics {
         val scratch = scratchHolder.get()
         val splits = input.snapshot.splits
-        val series = TtmReconstructor.reconstruct(input.periods, splits, asOfDate)
+        val hasSplits = splits.isNotEmpty()
+        val ttmScratch = scratch.ttmScratch
+        val series = TtmReconstructor.reconstructInto(input.periods, splits, asOfDate, ttmScratch)
         val annuals = series.annuals
+        val annualDays = ttmScratch.annualEpochDays
         val nAnn = annuals.size
         val ttm = series.currentTtm
         val prior = series.priorTtm
@@ -228,9 +231,9 @@ object FundamentalMetricsCalculator {
         var hasShareJump = false
         var hasShareBasisMismatch = false
         var baseShare3y = Double.NaN
-        var baseShare3yEnd = ""
+        var baseShare3yDay = Long.MIN_VALUE
         var lastShare = Double.NaN
-        var lastShareEnd = ""
+        var lastShareDay = Long.MIN_VALUE
         val target3yIdx = (nAnn - 4).coerceAtLeast(0)
         // Only evaluate share-jump / basis-mismatch over the active recent 4-year window
         // so ancient 6-10y-old EPS glitches do not permanently quarantine clean 5-year series.
@@ -248,7 +251,11 @@ object FundamentalMetricsCalculator {
             if (ni != null) {
                 val yr = TtmReconstructor.parseYearOrNeg(p.periodEnd)
                 if (yr >= 0) {
-                    if (histCnt > 0 && histYears[histCnt - 1] == yr) {
+                    if (histCnt == 0 || yr > histYears[histCnt - 1]) {
+                        histYears[histCnt] = yr
+                        histVals[histCnt] = ni
+                        histCnt++
+                    } else if (histYears[histCnt - 1] == yr) {
                         histVals[histCnt - 1] = ni
                     } else {
                         var foundIdx = -1
@@ -270,7 +277,7 @@ object FundamentalMetricsCalculator {
             }
 
             // Split-adjusted shares for symmetric jump (active window), mismatch, & 3y dilution
-            val splitFac = TtmReconstructor.cumulativeSplitFactorForPeriod(p, splits)
+            val splitFac = if (hasSplits) TtmReconstructor.cumulativeSplitFactorForPeriod(p, splits) else 1.0
             val peSh = p.periodEndShares?.takeIf { it > 0.0 }
             val dilSh = p.dilutedShares?.takeIf { it > 0.0 }
             val inShareWindow = i >= shareCheckStart
@@ -312,10 +319,10 @@ object FundamentalMetricsCalculator {
                 }
                 if (i == target3yIdx || (baseShare3y.isNaN() && i >= target3yIdx)) {
                     baseShare3y = adjSh
-                    baseShare3yEnd = p.periodEnd
+                    baseShare3yDay = annualDays[i]
                 }
                 lastShare = adjSh
-                lastShareEnd = p.periodEnd
+                lastShareDay = annualDays[i]
             }
             if (currEq != null) prevEqForBasis = currEq
 
@@ -436,7 +443,7 @@ object FundamentalMetricsCalculator {
                 null
             }
 
-        val robustGrowth = computeRobustGrowth(annuals, splits, growthWindowYears)
+        val robustGrowth = computeRobustGrowthCore(annuals, annualDays, splits, hasSplits, growthWindowYears, scratch)
         val pegy = computePegy(pe, robustGrowth, dyTtm)
 
         val revenueYoY = if (ttm?.revenue != null && prior?.revenue != null && prior.revenue > 0.0) {
@@ -476,9 +483,11 @@ object FundamentalMetricsCalculator {
             null
         }
 
-        val shareDilution3y = if (!baseShare3y.isNaN() && !lastShare.isNaN() && baseShare3yEnd != lastShareEnd) {
-            val days = TtmReconstructor.daysBetween(baseShare3yEnd, lastShareEnd)?.toDouble()
-            if (days != null && days / 365.25 >= 0.75) {
+        val shareDilution3y = if (!baseShare3y.isNaN() && !lastShare.isNaN() &&
+            baseShare3yDay != Long.MIN_VALUE && lastShareDay != Long.MIN_VALUE && baseShare3yDay != lastShareDay
+        ) {
+            val days = (lastShareDay - baseShare3yDay).toDouble()
+            if (days / 365.25 >= 0.75) {
                 (lastShare / baseShare3y).pow(365.25 / days) - 1.0
             } else {
                 null
@@ -667,6 +676,22 @@ object FundamentalMetricsCalculator {
         annuals: List<RawPeriod>,
         splits: List<SplitEvent>,
         growthWindowYears: Int = 7,
+    ): Double? = computeRobustGrowthCore(
+        annuals = annuals,
+        annualDays = null,
+        splits = splits,
+        hasSplits = splits.isNotEmpty(),
+        growthWindowYears = growthWindowYears,
+        scratch = scratchHolder.get(),
+    )
+
+    private fun computeRobustGrowthCore(
+        annuals: List<RawPeriod>,
+        annualDays: LongArray?,
+        splits: List<SplitEvent>,
+        hasSplits: Boolean,
+        growthWindowYears: Int,
+        scratch: MetricsScratch,
     ): Double? {
         val total = annuals.size
         if (total < 3) return null
@@ -688,7 +713,6 @@ object FundamentalMetricsCalculator {
         if (niCount < 3) return null
         val useEpsMode = shareBearingCount >= 3
 
-        val scratch = scratchHolder.get()
         val xs = scratch.xs
         val ys = scratch.ys
         val allSeries = scratch.allSeries
@@ -703,13 +727,14 @@ object FundamentalMetricsCalculator {
             if (useEpsMode) {
                 val rawSh = p.dilutedShares ?: p.periodEndShares
                 if (rawSh == null || rawSh <= 0.0) continue
-                value = ni / (rawSh * TtmReconstructor.cumulativeSplitFactorForPeriod(p, splits))
+                val adjSh = if (hasSplits) rawSh * TtmReconstructor.cumulativeSplitFactorForPeriod(p, splits) else rawSh
+                value = ni / adjSh
             } else {
                 value = ni
             }
             allSeries[allCnt++] = value
             if (value > 0.0) {
-                val day = TtmReconstructor.isoToEpochDayOrMin(p.periodEnd)
+                val day = if (annualDays != null) annualDays[i] else TtmReconstructor.isoToEpochDayOrMin(p.periodEnd)
                 if (day == Long.MIN_VALUE) continue
                 if (firstDay == Long.MIN_VALUE) firstDay = day
                 xs[posCnt] = (day - firstDay) / 365.25
@@ -836,6 +861,7 @@ object FundamentalMetricsCalculator {
     private val EMPTY_DOUBLE_ARRAY = DoubleArray(0)
 
     private class MetricsScratch {
+        val ttmScratch = TtmReconstructor.ReconstructScratch()
         val roe5Buf = DoubleArray(5)
         val prof5Buf = DoubleArray(5)
         val cc3Ratios = DoubleArray(3)

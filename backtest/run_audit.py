@@ -89,6 +89,8 @@ def render_report(analysis: dict[str, Any]) -> str:
     lines.append("---")
     lines.append("## 1. Escada de Quintis (Q1–Q5), Decis (D1–D10) e Spearman IC (12m e 24m)")
     lines.append("")
+    lines.append("> **Simetria de pool (`v7 ∩ v6`):** Quintis, decis e Spearman IC comparativos avaliam **Baseline v6** e **Candidato v7** sobre exatamente o **mesmo pool simétrico** (ativos não-quarentenados, investíveis `>= 1M/dia` e com `score_v6 > 0`), eliminando a distorção em que empresas deficitárias (`score_v6 == 0`) eram excluídas do v6 mas concentradas no Q1 do v7 (`LOSS_CAP <= 35`). A coorte deficitária/excluída do v6 é auditada separadamente abaixo, e a seleção real do Top 20 v7 continua rodando sobre o pool elegível completo.")
+    lines.append("")
     for mkt in MARKETS:
         m = analysis["markets"][mkt]
         lines.append(f"### Mercado: {mkt} (Benchmark: `{m['benchmark_symbol']}`)")
@@ -107,16 +109,18 @@ def render_report(analysis: dict[str, Any]) -> str:
             ic6_12 = w["ic_12m_v6"]
             ic7_24 = w["ic_24m_v7"]
             ic6_24 = w["ic_24m_v6"]
+            lc = w["loss_cap_audit"]
 
-            lines.append(f"#### {mkt} — {pretty_w}")
+            lines.append(f"#### {mkt} — {pretty_w} (pool simétrico `n={w['sym_pool_n']}` | pool elegível completo `n={w['full_pool_n']}`)")
             lines.append("")
             lines.append("| Motor / Horizonte | Q1 (Pior) | Q2 | Q3 | Q4 | Q5 (Melhor) | Spread Q5−Q1 | Monotonicidade | IC Médio | % Anos IC>0 | p-valor IC |")
             lines.append("|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|")
             for lbl, qd, icd in [
-                ("Baseline v6 (12m)", q6_12, ic6_12),
-                ("**Candidato v7 (12m)**", q7_12, ic7_12),
-                ("Baseline v6 (24m)", q6_24, ic6_24),
-                ("**Candidato v7 (24m)**", q7_24, ic7_24),
+                ("Baseline v6 (12m, simétrico)", q6_12, ic6_12),
+                ("**Candidato v7 (12m, simétrico)**", q7_12, ic7_12),
+                ("Candidato v7 (12m, pool completo c/ deficitárias)", w["quintiles_12m_v7_full_pool"], w["ic_12m_v7_full_pool"]),
+                ("Baseline v6 (24m, simétrico)", q6_24, ic6_24),
+                ("**Candidato v7 (24m, simétrico)**", q7_24, ic7_24),
             ]:
                 sp = (qd[5] - qd[1]) if (qd[5] is not None and qd[1] is not None) else None
                 lines.append(
@@ -124,6 +128,10 @@ def render_report(analysis: dict[str, Any]) -> str:
                     f"{_pct(sp, True)} | {_is_monotonic(qd)} | {_num(icd['mean_ic'])} | "
                     f"{_pct(icd['pos_pct'])} | {_num(icd['p_val'])} |"
                 )
+            lines.append(
+                f"- *Auditoria `LOSS_CAP` / excluídas do v6 (`score_v6 == 0`):* `n = {lc['n_obs']}` obs "
+                f"(média 12m: `{_pct(lc['mean_12m'])}`, Blowup T+1: `{_pct(lc['blowup_rate'])}` em `n={lc['blowup_n']}`)."
+            )
             lines.append("")
 
         # Decile ladder on full decade (12m)
@@ -157,7 +165,8 @@ def render_report(analysis: dict[str, Any]) -> str:
             ("Baseline v6 Top 20 (sem Top 3 outliers)", w["top20_v6_ex_top3"]),
             ("**Candidato v7 Top 20 (completo)**", w["top20_v7"]),
             ("**Candidato v7 Top 20 (sem Top 3 outliers)**", w["top20_v7_ex_top3"]),
-            ("Universo Equal-Weight (elegíveis)", w["universe_ew"]),
+            ("Universo Equal-Weight (pool simétrico v6∩v7)", w["universe_ew_sym"]),
+            ("Universo Equal-Weight (todos elegíveis v7)", w["universe_ew"]),
             (f"Benchmark (`{m['benchmark_symbol']}`)", w["benchmark"]),
         ]:
             lines.append(

@@ -90,12 +90,44 @@ object TtmReconstructor {
         return cumulativeSplitFactor(refDate, splits)
     }
 
+    internal class ReconstructScratch {
+        val annuals = ArrayList<RawPeriod>(16)
+        val rawQuarters = ArrayList<RawPeriod>(16)
+        var annualEpochDays = LongArray(16)
+
+        fun clear() {
+            annuals.clear()
+            rawQuarters.clear()
+        }
+
+        fun ensureAnnualDaysCapacity(size: Int) {
+            if (annualEpochDays.size < size) {
+                annualEpochDays = LongArray(maxOf(size, annualEpochDays.size * 2))
+            }
+        }
+    }
+
     fun reconstruct(
         rawPeriods: List<RawPeriod>,
         splits: List<SplitEvent> = emptyList(),
         asOfDate: String? = null,
+    ): ReconstructedSeries = reconstructCore(rawPeriods, splits, asOfDate, scratch = null)
+
+    internal fun reconstructInto(
+        rawPeriods: List<RawPeriod>,
+        splits: List<SplitEvent>,
+        asOfDate: String?,
+        scratch: ReconstructScratch,
+    ): ReconstructedSeries = reconstructCore(rawPeriods, splits, asOfDate, scratch = scratch)
+
+    private fun reconstructCore(
+        rawPeriods: List<RawPeriod>,
+        splits: List<SplitEvent>,
+        asOfDate: String?,
+        scratch: ReconstructScratch?,
     ): ReconstructedSeries {
         if (rawPeriods.isEmpty()) {
+            scratch?.clear()
             return ReconstructedSeries(
                 annuals = emptyList(),
                 quarters = emptyList(),
@@ -109,32 +141,46 @@ object TtmReconstructor {
         }
 
         val hasCutoff = !asOfDate.isNullOrBlank()
-        val annuals = ArrayList<RawPeriod>(8)
-        var rawQuarters: ArrayList<RawPeriod>? = null
+        val hasSplits = splits.isNotEmpty()
+        val annuals: ArrayList<RawPeriod>
+        var rawQuarters: ArrayList<RawPeriod>?
+        if (scratch != null) {
+            scratch.clear()
+            annuals = scratch.annuals
+            rawQuarters = scratch.rawQuarters
+        } else {
+            annuals = ArrayList(8)
+            rawQuarters = null
+        }
 
         // Single-pass filter + in-place dedup (keeps newest filingDate per (periodEnd, periodType))
         for (i in rawPeriods.indices) {
             val p = rawPeriods[i]
             if (hasCutoff && (p.filingDate.isBlank() || p.filingDate > asOfDate!!)) continue
             if (p.periodType == PeriodType.ANNUAL) {
-                if (isValidAnnualDuration(p)) insertDedupSorted(annuals, p)
+                val endDay = isoToEpochDayOrMin(p.periodEnd)
+                if (isValidAnnualDuration(p, endDay)) {
+                    insertDedupSortedWithDay(annuals, p, endDay, scratch)
+                }
             } else {
-                if (isValidQuarterDuration(p)) {
+                val endDay = isoToEpochDayOrMin(p.periodEnd)
+                if (isValidQuarterDuration(p, endDay)) {
                     val rq = rawQuarters ?: ArrayList<RawPeriod>(8).also { rawQuarters = it }
                     insertDedupSorted(rq, p)
                 }
             }
         }
 
-        val rqList: List<RawPeriod> = rawQuarters ?: emptyList()
+        val rqList: List<RawPeriod> = if (rawQuarters == null || rawQuarters!!.isEmpty()) emptyList() else rawQuarters!!
         val quarters = if (rqList.size >= 3 && annuals.isNotEmpty()) {
             synthesizeMissingQ4s(annuals, rqList)
         } else {
             rqList
         }
 
-        val latestAnnual = if (annuals.isNotEmpty()) annuals[annuals.size - 1] else null
-        val latest4QStart = findContiguous4QStart(quarters, quarters.size)
+        val nAnn = annuals.size
+        val latestAnnual = if (nAnn > 0) annuals[nAnn - 1] else null
+        val latest4QStart = if (quarters.size >= 4) findContiguous4QStart(quarters, quarters.size) else -1
         val useQuarterlyCurrent = latest4QStart >= 0 &&
             (latestAnnual == null || quarters[quarters.size - 1].periodEnd > latestAnnual.periodEnd)
 
@@ -148,67 +194,69 @@ object TtmReconstructor {
                 prior4QStart >= 0 -> sumQuarters(quarters, prior4QStart, splits, fallbackAnnual = null)
                 latestAnnual != null -> {
                     val gap = daysBetweenOrMin(latestAnnual.periodEnd, currentTtm.periodEnd)
-                    if (gap in 330L..400L) annualToWindow(latestAnnual, splits) else null
+                    if (gap in 330L..400L) annualToWindow(latestAnnual, splits, hasSplits) else null
                 }
                 else -> null
             }
         } else if (latestAnnual != null) {
-            currentTtm = annualToWindow(latestAnnual, splits)
-            priorTtm = if (annuals.size >= 2) annualToWindow(annuals[annuals.size - 2], splits) else null
+            currentTtm = annualToWindow(latestAnnual, splits, hasSplits)
+            priorTtm = if (nAnn >= 2) annualToWindow(annuals[nAnn - 2], splits, hasSplits) else null
         } else {
             currentTtm = null
             priorTtm = null
         }
 
-        // Latest balance + prior-year balance + latest shares in direct zero-boxing scans
+        // Reverse scan over sorted annuals stops immediately on newest valid balance/shares (typically 1 step)
         var latestBalance: RawPeriod? = null
+        var latestBalanceDay = Long.MIN_VALUE
         var latestSharePeriod: RawPeriod? = null
         var latestDilutedPeriod: RawPeriod? = null
 
-        for (i in annuals.indices) {
+        for (i in nAnn - 1 downTo 0) {
             val p = annuals[i]
-            if (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null) {
-                if (latestBalance == null || p.periodEnd >= latestBalance.periodEnd) {
-                    latestBalance = p
-                }
+            if (latestBalance == null && (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null)) {
+                latestBalance = p
+                latestBalanceDay = if (scratch != null) scratch.annualEpochDays[i] else isoToEpochDayOrMin(p.periodEnd)
             }
-            if (p.periodEndShares != null && p.periodEndShares > 0.0) {
-                if (latestSharePeriod == null || p.periodEnd >= latestSharePeriod.periodEnd) {
-                    latestSharePeriod = p
-                }
+            if (latestSharePeriod == null && p.periodEndShares != null && p.periodEndShares > 0.0) {
+                latestSharePeriod = p
             }
-            if (p.dilutedShares != null && p.dilutedShares > 0.0) {
-                if (latestDilutedPeriod == null || p.periodEnd >= latestDilutedPeriod.periodEnd) {
-                    latestDilutedPeriod = p
-                }
+            if (latestDilutedPeriod == null && p.dilutedShares != null && p.dilutedShares > 0.0) {
+                latestDilutedPeriod = p
             }
+            if (latestBalance != null && latestSharePeriod != null && latestDilutedPeriod != null) break
         }
-        for (i in rqList.indices) {
-            val p = rqList[i]
-            if (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null) {
-                if (latestBalance == null || p.periodEnd >= latestBalance.periodEnd) {
-                    latestBalance = p
+        if (rqList.isNotEmpty()) {
+            for (i in rqList.indices) {
+                val p = rqList[i]
+                if (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null) {
+                    if (latestBalance == null || p.periodEnd >= latestBalance.periodEnd) {
+                        latestBalance = p
+                        latestBalanceDay = isoToEpochDayOrMin(p.periodEnd)
+                    }
                 }
-            }
-            if (p.periodEndShares != null && p.periodEndShares > 0.0) {
-                if (latestSharePeriod == null || p.periodEnd >= latestSharePeriod.periodEnd) {
-                    latestSharePeriod = p
+                if (p.periodEndShares != null && p.periodEndShares > 0.0) {
+                    if (latestSharePeriod == null || p.periodEnd >= latestSharePeriod.periodEnd) {
+                        latestSharePeriod = p
+                    }
                 }
-            }
-            if (p.dilutedShares != null && p.dilutedShares > 0.0) {
-                if (latestDilutedPeriod == null || p.periodEnd >= latestDilutedPeriod.periodEnd) {
-                    latestDilutedPeriod = p
+                if (p.dilutedShares != null && p.dilutedShares > 0.0) {
+                    if (latestDilutedPeriod == null || p.periodEnd >= latestDilutedPeriod.periodEnd) {
+                        latestDilutedPeriod = p
+                    }
                 }
             }
         }
 
-        val priorYearBalance = findBalanceOneYearPrior(annuals, rqList, latestBalance)
+        val priorYearBalance = findBalanceOneYearPrior(annuals, scratch?.annualEpochDays, rqList, latestBalance, latestBalanceDay)
 
         val latestPeriodEndShares = latestSharePeriod?.let {
-            it.periodEndShares!! * cumulativeSplitFactorForPeriod(it, splits)
+            val sh = it.periodEndShares!!
+            if (hasSplits) sh * cumulativeSplitFactorForPeriod(it, splits) else sh
         }
         val latestDilutedShares = latestDilutedPeriod?.let {
-            it.dilutedShares!! * cumulativeSplitFactorForPeriod(it, splits)
+            val sh = it.dilutedShares!!
+            if (hasSplits) sh * cumulativeSplitFactorForPeriod(it, splits) else sh
         }
 
         return ReconstructedSeries(
@@ -221,6 +269,65 @@ object TtmReconstructor {
             latestPeriodEndShares = latestPeriodEndShares,
             latestDilutedShares = latestDilutedShares,
         )
+    }
+
+    /** Maintains ascending `periodEnd` order and parallel `annualEpochDays` array when scratch is provided. */
+    private fun insertDedupSortedWithDay(
+        target: ArrayList<RawPeriod>,
+        p: RawPeriod,
+        endDay: Long,
+        scratch: ReconstructScratch?,
+    ) {
+        val n = target.size
+        if (n == 0) {
+            target.add(p)
+            if (scratch != null) {
+                scratch.ensureAnnualDaysCapacity(1)
+                scratch.annualEpochDays[0] = endDay
+            }
+            return
+        }
+        val last = target[n - 1]
+        val cmpLast = p.periodEnd.compareTo(last.periodEnd)
+        if (cmpLast > 0) {
+            target.add(p)
+            if (scratch != null) {
+                scratch.ensureAnnualDaysCapacity(n + 1)
+                scratch.annualEpochDays[n] = endDay
+            }
+            return
+        }
+        if (cmpLast == 0) {
+            if (p.filingDate >= last.filingDate) {
+                target[n - 1] = p
+                if (scratch != null) scratch.annualEpochDays[n - 1] = endDay
+            }
+            return
+        }
+        for (i in 0 until n) {
+            val cmp = p.periodEnd.compareTo(target[i].periodEnd)
+            if (cmp == 0) {
+                if (p.filingDate >= target[i].filingDate) {
+                    target[i] = p
+                    if (scratch != null) scratch.annualEpochDays[i] = endDay
+                }
+                return
+            }
+            if (cmp < 0) {
+                target.add(i, p)
+                if (scratch != null) {
+                    scratch.ensureAnnualDaysCapacity(n + 1)
+                    System.arraycopy(scratch.annualEpochDays, i, scratch.annualEpochDays, i + 1, n - i)
+                    scratch.annualEpochDays[i] = endDay
+                }
+                return
+            }
+        }
+        target.add(p)
+        if (scratch != null) {
+            scratch.ensureAnnualDaysCapacity(n + 1)
+            scratch.annualEpochDays[n] = endDay
+        }
     }
 
     /** Maintains ascending `periodEnd` order and deduplicates by newest `filingDate` in O(1) for pre-sorted inputs. */
@@ -425,9 +532,9 @@ object TtmReconstructor {
         }
     }
 
-    private fun annualToWindow(p: RawPeriod, splits: List<SplitEvent>): TtmWindow {
+    private fun annualToWindow(p: RawPeriod, splits: List<SplitEvent>, hasSplits: Boolean = splits.isNotEmpty()): TtmWindow {
         val adjDiluted = p.dilutedShares?.takeIf { it > 0.0 }
-            ?.times(cumulativeSplitFactorForPeriod(p, splits))
+            ?.let { if (hasSplits) it * cumulativeSplitFactorForPeriod(p, splits) else it }
         return TtmWindow(
             periodEnd = p.periodEnd,
             label = fyLabel(p.periodEnd),
@@ -447,11 +554,13 @@ object TtmReconstructor {
 
     private fun findBalanceOneYearPrior(
         annuals: List<RawPeriod>,
+        annualEpochDays: LongArray?,
         quarters: List<RawPeriod>,
         latest: RawPeriod?,
+        latestDayPrecomputed: Long,
     ): RawPeriod? {
         if (latest == null) return null
-        val latestDay = isoToEpochDayOrMin(latest.periodEnd)
+        val latestDay = if (latestDayPrecomputed != Long.MIN_VALUE) latestDayPrecomputed else isoToEpochDayOrMin(latest.periodEnd)
         if (latestDay == Long.MIN_VALUE) return null
         var best: RawPeriod? = null
         var bestDist = Long.MAX_VALUE
@@ -459,7 +568,7 @@ object TtmReconstructor {
         for (i in annuals.indices) {
             val b = annuals[i]
             if (b.shareholdersEquity == null && b.totalDebt == null && b.cashAndEquivalents == null) continue
-            val d = isoToEpochDayOrMin(b.periodEnd)
+            val d = if (annualEpochDays != null) annualEpochDays[i] else isoToEpochDayOrMin(b.periodEnd)
             if (d == Long.MIN_VALUE) continue
             val days = latestDay - d
             if (days in 300L..430L) {
@@ -470,17 +579,19 @@ object TtmReconstructor {
                 }
             }
         }
-        for (i in quarters.indices) {
-            val b = quarters[i]
-            if (b.shareholdersEquity == null && b.totalDebt == null && b.cashAndEquivalents == null) continue
-            val d = isoToEpochDayOrMin(b.periodEnd)
-            if (d == Long.MIN_VALUE) continue
-            val days = latestDay - d
-            if (days in 300L..430L) {
-                val dist = abs(days - 365L)
-                if (dist < bestDist) {
-                    bestDist = dist
-                    best = b
+        if (quarters.isNotEmpty()) {
+            for (i in quarters.indices) {
+                val b = quarters[i]
+                if (b.shareholdersEquity == null && b.totalDebt == null && b.cashAndEquivalents == null) continue
+                val d = isoToEpochDayOrMin(b.periodEnd)
+                if (d == Long.MIN_VALUE) continue
+                val days = latestDay - d
+                if (days in 300L..430L) {
+                    val dist = abs(days - 365L)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        best = b
+                    }
                 }
             }
         }
@@ -493,10 +604,26 @@ object TtmReconstructor {
         return days in MIN_ANNUAL_DAYS..MAX_ANNUAL_DAYS
     }
 
+    private fun isValidAnnualDuration(p: RawPeriod, endDay: Long): Boolean {
+        val start = p.periodStart ?: return true
+        if (endDay == Long.MIN_VALUE) return false
+        val startDay = isoToEpochDayOrMin(start)
+        if (startDay == Long.MIN_VALUE) return false
+        return (endDay - startDay) in MIN_ANNUAL_DAYS..MAX_ANNUAL_DAYS
+    }
+
     fun isValidQuarterDuration(p: RawPeriod): Boolean {
         val start = p.periodStart ?: return true
         val days = daysBetweenOrMin(start, p.periodEnd)
         return days in MIN_QUARTER_DAYS..MAX_QUARTER_DAYS
+    }
+
+    private fun isValidQuarterDuration(p: RawPeriod, endDay: Long): Boolean {
+        val start = p.periodStart ?: return true
+        if (endDay == Long.MIN_VALUE) return false
+        val startDay = isoToEpochDayOrMin(start)
+        if (startDay == Long.MIN_VALUE) return false
+        return (endDay - startDay) in MIN_QUARTER_DAYS..MAX_QUARTER_DAYS
     }
 
     fun daysBetween(startIso: String, endIso: String): Long? {

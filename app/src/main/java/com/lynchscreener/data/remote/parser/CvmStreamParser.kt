@@ -125,7 +125,30 @@ object CvmStreamParser {
     // 2. DFP / ITR ZIP streaming parser (DRE + BPA + BPP + DFC_MI/MD + composicao_capital)
     // -----------------------------------------------------------------
 
-    private enum class StatementKind { DRE, BPA, BPP, DFC, CAPITAL }
+    private enum class StatementKind { HEADER, DRE, BPA, BPP, DFC, CAPITAL }
+
+    private val HEADER_CSV_REGEX = Regex("(?:^|.*/)?(?:dfp|itr)_cia_aberta_\\d{4}\\.csv$")
+
+    /**
+     * Lightweight YTD snapshot carried across consecutive annual ITR ZIPs so non-December
+     * fiscal years (e.g. FY Jul–Jun or Apr–Mar) de-cumulate cleanly across calendar-year boundaries.
+     */
+    data class YtdCarryoverEntry(
+        val cnpj: String,
+        val basis: String,
+        val periodStart: String,
+        val periodEnd: String,
+        val filingDate: String,
+        val filingVersion: String?,
+        val revenue: Double?,
+        val ebit: Double?,
+        val pretaxIncome: Double?,
+        val taxExpense: Double?,
+        val netIncome: Double?,
+        val operatingCashFlow: Double?,
+        val capex: Double?,
+        val dividends: Double?,
+    )
 
     private data class PeriodKey(
         val cnpj: String,
@@ -235,6 +258,7 @@ object CvmStreamParser {
         inputStream: InputStream,
         targetsByCnpj: Map<String, TargetIssuer>,
         isItr: Boolean,
+        ytdCarryover: MutableMap<String, YtdCarryoverEntry>? = null,
     ): List<FinancialPeriodEntity> {
         if (targetsByCnpj.isEmpty()) return emptyList()
 
@@ -244,6 +268,8 @@ object CvmStreamParser {
         val balanceAcc = HashMap<PeriodKey, PeriodAccumulator>(targetsByCnpj.size * 2)
         // Share counts from composicao_capital: (cnpj, periodEnd) -> ex-treasury shares
         val capitalShares = HashMap<Pair<String, String>, Double>(targetsByCnpj.size * 2)
+        // Real filing metadata (DT_RECEB, VERSAO) from root header CSV (dfp_cia_aberta_YYYY.csv / itr_cia_aberta_YYYY.csv)
+        val filingMeta = HashMap<Pair<String, String>, Pair<String, String?>>(targetsByCnpj.size * 2)
 
         ZipInputStream(inputStream).use { zis ->
             while (true) {
@@ -254,10 +280,10 @@ object CvmStreamParser {
                     if (kind != null) {
                         val basis = if (lower.contains("_ind_")) "IND" else "CON"
                         val reader = BufferedReader(InputStreamReader(zis, StandardCharsets.ISO_8859_1), 16 * 1024)
-                        if (kind == StatementKind.CAPITAL) {
-                            parseCapitalCsv(reader, targetsByCnpj, capitalShares)
-                        } else {
-                            parseAccountCsv(
+                        when (kind) {
+                            StatementKind.HEADER -> parseHeaderMetaCsv(reader, targetsByCnpj, filingMeta)
+                            StatementKind.CAPITAL -> parseCapitalCsv(reader, targetsByCnpj, capitalShares)
+                            else -> parseAccountCsv(
                                 reader = reader,
                                 kind = kind,
                                 basis = basis,
@@ -274,13 +300,14 @@ object CvmStreamParser {
         }
 
         return if (isItr) {
-            assembleItrQuarters(targetsByCnpj, flowAcc, balanceAcc, capitalShares)
+            assembleItrQuarters(targetsByCnpj, flowAcc, balanceAcc, capitalShares, filingMeta, ytdCarryover)
         } else {
-            assembleDfpAnnuals(targetsByCnpj, flowAcc, balanceAcc, capitalShares)
+            assembleDfpAnnuals(targetsByCnpj, flowAcc, balanceAcc, capitalShares, filingMeta)
         }
     }
 
     private fun detectStatementKind(lowerName: String): StatementKind? = when {
+        HEADER_CSV_REGEX.matches(lowerName) -> StatementKind.HEADER
         lowerName.contains("_dre_con_") || lowerName.contains("_dre_ind_") -> StatementKind.DRE
         lowerName.contains("_bpa_con_") || lowerName.contains("_bpa_ind_") -> StatementKind.BPA
         lowerName.contains("_bpp_con_") || lowerName.contains("_bpp_ind_") -> StatementKind.BPP
@@ -288,6 +315,35 @@ object CvmStreamParser {
             lowerName.contains("_dfc_md_con_") || lowerName.contains("_dfc_md_ind_") -> StatementKind.DFC
         lowerName.contains("composicao_capital") -> StatementKind.CAPITAL
         else -> null
+    }
+
+    private fun parseHeaderMetaCsv(
+        reader: BufferedReader,
+        targetsByCnpj: Map<String, TargetIssuer>,
+        outMeta: HashMap<Pair<String, String>, Pair<String, String?>>,
+    ) {
+        val header = reader.readLine() ?: return
+        val cols = parseHeader(header)
+        val iCnpj = cols["cnpj_cia"] ?: return
+        val iRef = cols["dt_refer"] ?: return
+        val iReceb = cols["dt_receb"] ?: return
+        val iVer = cols["versao"] ?: -1
+
+        while (true) {
+            val line = reader.readLine() ?: break
+            if (line.isBlank()) continue
+            val cells = splitSemicolon(line)
+            val cnpj = cells.getOrNull(iCnpj)?.trim().orEmpty()
+            if (cnpj !in targetsByCnpj) continue
+            val ref = cells.getOrNull(iRef)?.trim()?.takeIf { it.length >= 10 }?.substring(0, 10) ?: continue
+            val receb = cells.getOrNull(iReceb)?.trim()?.takeIf { it.length >= 10 }?.substring(0, 10) ?: continue
+            val ver = if (iVer >= 0) cells.getOrNull(iVer)?.trim()?.takeIf { it.isNotBlank() } else null
+            val key = cnpj to ref
+            val prev = outMeta[key]
+            if (prev == null || receb >= prev.first) {
+                outMeta[key] = receb to (ver ?: prev?.second)
+            }
+        }
     }
 
     private fun parseCapitalCsv(
@@ -401,7 +457,7 @@ object CvmStreamParser {
                 StatementKind.BPA -> if (!isFinancial) applyBpaLine(acc, code, value)
                 StatementKind.BPP -> applyBppLine(acc, code, desc, value, isFinancial)
                 StatementKind.DFC -> applyDfcLine(acc, code, desc, value, isFinancial)
-                StatementKind.CAPITAL -> Unit
+                StatementKind.CAPITAL, StatementKind.HEADER -> Unit
             }
         }
     }
@@ -633,6 +689,7 @@ object CvmStreamParser {
         flowAcc: Map<PeriodKey, PeriodAccumulator>,
         balanceAcc: Map<PeriodKey, PeriodAccumulator>,
         capitalShares: Map<Pair<String, String>, Double>,
+        filingMeta: Map<Pair<String, String>, Pair<String, String?>>,
     ): List<FinancialPeriodEntity> {
         val chosenFlow = pickBestBasis(flowAcc.values)
         val chosenBal = pickBestBasis(balanceAcc.values)
@@ -656,8 +713,9 @@ object CvmStreamParser {
                 dreEps = f?.dreEps,
             )
             val basis = f?.basis ?: b?.basis ?: "CON"
-            val filing = maxOf(f?.filingDate.orEmpty(), b?.filingDate.orEmpty()).ifBlank { end }
-            val version = f?.filingVersion ?: b?.filingVersion
+            val meta = filingMeta[ce]
+            val filing = meta?.first ?: maxOf(f?.filingDate.orEmpty(), b?.filingDate.orEmpty()).ifBlank { end }
+            val version = meta?.second ?: f?.filingVersion ?: b?.filingVersion
             val capexVal = f?.resolvedCapex()
             val divVal = f?.resolvedDividends()?.let { abs(it) }
 
@@ -699,6 +757,8 @@ object CvmStreamParser {
         flowAcc: Map<PeriodKey, PeriodAccumulator>,
         balanceAcc: Map<PeriodKey, PeriodAccumulator>,
         capitalShares: Map<Pair<String, String>, Double>,
+        filingMeta: Map<Pair<String, String>, Pair<String, String?>>,
+        ytdCarryover: MutableMap<String, YtdCarryoverEntry>?,
     ): List<FinancialPeriodEntity> {
         val chosenBal = pickBestBasis(balanceAcc.values)
         val byCnpj = flowAcc.values.groupBy { it.cnpj }
@@ -729,6 +789,58 @@ object CvmStreamParser {
                 }
             }
 
+            // Seed prior-calendar-year YTD snapshots for non-December fiscal years (cross-year de-cumulation)
+            val seededEnds = HashSet<String>()
+            if (ytdCarryover != null && ytdCarryover.isNotEmpty()) {
+                for (entry in ytdCarryover.values) {
+                    if (entry.cnpj != cnpj || entry.basis != basis) continue
+                    val bucket = ytdByStart[entry.periodStart] ?: continue
+                    if (entry.periodEnd !in bucket) {
+                        val seeded = PeriodAccumulator(cnpj, entry.periodEnd, entry.periodStart, basis).apply {
+                            updateFilingMeta(entry.filingDate, entry.filingVersion)
+                            revenue = entry.revenue
+                            ebit = entry.ebit
+                            pretaxIncome = entry.pretaxIncome
+                            taxExpense = entry.taxExpense
+                            bottomNetIncome = entry.netIncome
+                            bottomNetIncomeCode = "3.11"
+                            operatingCashFlow = entry.operatingCashFlow
+                            if (entry.capex != null) capexByCode["6.02.carry"] = entry.capex
+                            if (entry.dividends != null) dividendsByCode["6.03.carry"] = entry.dividends
+                        }
+                        bucket[entry.periodEnd] = seeded
+                        seededEnds.add(entry.periodEnd)
+                    }
+                }
+            }
+
+            // Persist non-December fiscal-year YTD snapshots for the next calendar year's ITR ZIP
+            if (ytdCarryover != null) {
+                for ((start, endToAcc) in ytdByStart) {
+                    if (start.endsWith("-01-01")) continue
+                    for ((end, acc) in endToAcc) {
+                        if (end in seededEnds) continue
+                        val key = "$cnpj|$basis|$start|$end"
+                        ytdCarryover[key] = YtdCarryoverEntry(
+                            cnpj = cnpj,
+                            basis = basis,
+                            periodStart = start,
+                            periodEnd = end,
+                            filingDate = acc.filingDate,
+                            filingVersion = acc.filingVersion,
+                            revenue = acc.revenue,
+                            ebit = acc.ebit,
+                            pretaxIncome = acc.pretaxIncome,
+                            taxExpense = acc.taxExpense,
+                            netIncome = acc.resolvedNetIncome(),
+                            operatingCashFlow = acc.operatingCashFlow,
+                            capex = acc.resolvedCapex(),
+                            dividends = acc.resolvedDividends(),
+                        )
+                    }
+                }
+            }
+
             // De-cumulate YTD snapshots (especially DFC which CVM ITR always reports YTD!)
             val decumulatedDfc = HashMap<String, Triple<Double?, Double?, Double?>>() // end -> (ocf, capex, div)
             val decumulatedDre = HashMap<String, PeriodAccumulator>()
@@ -747,6 +859,7 @@ object CvmStreamParser {
                 val sorted = endToAcc.values.sortedBy { it.periodEnd }
                 for (i in sorted.indices) {
                     val curr = sorted[i]
+                    if (curr.periodEnd in seededEnds) continue
                     val prev = if (i > 0) sorted[i - 1] else null
                     val currDays = curr.periodStart?.let { TtmReconstructor.daysBetween(it, curr.periodEnd) } ?: continue
                     if (currDays in 68L..112L) {
@@ -807,7 +920,9 @@ object CvmStreamParser {
                     dreEps = f.dreEps,
                     isItr = true,
                 )
-                val filing = maxOf(f.filingDate, b?.filingDate.orEmpty()).ifBlank { end }
+                val meta = filingMeta[cnpj to end]
+                val filing = meta?.first ?: maxOf(f.filingDate, b?.filingDate.orEmpty()).ifBlank { end }
+                val version = meta?.second ?: f.filingVersion ?: b?.filingVersion
                 val capexVal = dfc?.second ?: f.resolvedCapex()
                 val divVal = dfc?.third ?: f.resolvedDividends()?.let { abs(it) }
 
@@ -819,7 +934,7 @@ object CvmStreamParser {
                             periodType = FinancialPeriodEntity.PeriodType.QUARTERLY,
                             periodStart = f.periodStart,
                             filingDate = filing,
-                            filingVersion = f.filingVersion ?: b?.filingVersion,
+                            filingVersion = version,
                             accountingBasis = basis,
                             revenue = f.revenue,
                             ebit = f.ebit,

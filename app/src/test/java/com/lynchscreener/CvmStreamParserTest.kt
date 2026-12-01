@@ -197,6 +197,78 @@ class CvmStreamParserTest {
         assertEquals(-1_500_000.0, q2.capex!!, 1.0)
     }
 
+    @Test
+    fun `DFP header CSV populates real DT_RECEB filingDate instead of periodEnd`() {
+        val cnpj = "84.429.695/0001-11"
+        val headerCsv = """
+            CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;CD_CVM;CATEG_DOC;ID_DOC;DT_RECEB;LINK_DOC
+            $cnpj;2024-12-31;1;WEG S.A.;005410;DFP;12345;2025-02-26;https://example.com
+        """.trimIndent()
+        val dreCon = """
+            CNPJ_CIA;DT_REFER;VERSAO;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            $cnpj;2024-12-31;1;ÚLTIMO;2024-01-01;2024-12-31;MIL;3.01;Receita;38000000
+            $cnpj;2024-12-31;1;ÚLTIMO;2024-01-01;2024-12-31;MIL;3.11;Lucro/Prejuízo Consolidado do Período;6000000
+        """.trimIndent()
+        val zip = zipOf(
+            "dfp_cia_aberta_2024.csv" to headerCsv,
+            "dfp_cia_aberta_DRE_con_2024.csv" to dreCon,
+        )
+        val targets = mapOf(cnpj to TargetIssuer(listOf("WEGE3"), AssetClass.NON_FINANCIAL))
+        val parsed = CvmStreamParser.parseStatementZipStream(ByteArrayInputStream(zip), targets, isItr = false)
+        assertEquals(1, parsed.size)
+        assertEquals("2025-02-26", parsed.single().filingDate)
+        assertEquals("1", parsed.single().filingVersion)
+    }
+
+    @Test
+    fun `ITR cross-year carryover decumulates non-December FY across annual ZIPs`() {
+        val cnpj = "00.000.000/0001-99"
+        // Fiscal year Jul 1 2024 -> Jun 30 2025:
+        // Q2 (6M YTD ending 2024-12-31) lives in itr_2024.zip; Q3 (9M YTD ending 2025-03-31) lives in itr_2025.zip.
+        val dre2024 = """
+            CNPJ_CIA;DT_REFER;VERSAO;DT_RECEB;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            $cnpj;2024-12-31;1;2025-02-12;ÚLTIMO;2024-07-01;2024-12-31;MIL;3.01;Receita;200000
+            $cnpj;2024-12-31;1;2025-02-12;ÚLTIMO;2024-07-01;2024-12-31;MIL;3.11;Lucro/Prejuízo Consolidado do Período;20000
+        """.trimIndent()
+        val dfc2024 = """
+            CNPJ_CIA;DT_REFER;VERSAO;DT_RECEB;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            $cnpj;2024-12-31;1;2025-02-12;ÚLTIMO;2024-07-01;2024-12-31;MIL;6.01;FCO;30000
+            $cnpj;2024-12-31;1;2025-02-12;ÚLTIMO;2024-07-01;2024-12-31;MIL;6.02.01;Aquisição de Imobilizado;-5000
+        """.trimIndent()
+        val dre2025 = """
+            CNPJ_CIA;DT_REFER;VERSAO;DT_RECEB;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            $cnpj;2025-03-31;1;2025-05-14;ÚLTIMO;2024-07-01;2025-03-31;MIL;3.01;Receita;330000
+            $cnpj;2025-03-31;1;2025-05-14;ÚLTIMO;2024-07-01;2025-03-31;MIL;3.11;Lucro/Prejuízo Consolidado do Período;35000
+        """.trimIndent()
+        val dfc2025 = """
+            CNPJ_CIA;DT_REFER;VERSAO;DT_RECEB;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA
+            $cnpj;2025-03-31;1;2025-05-14;ÚLTIMO;2024-07-01;2025-03-31;MIL;6.01;FCO;48000
+            $cnpj;2025-03-31;1;2025-05-14;ÚLTIMO;2024-07-01;2025-03-31;MIL;6.02.01;Aquisição de Imobilizado;-8000
+        """.trimIndent()
+
+        val targets = mapOf(cnpj to TargetIssuer(listOf("AGRO3"), AssetClass.CYCLICAL))
+        val carryover = HashMap<String, CvmStreamParser.YtdCarryoverEntry>()
+        CvmStreamParser.parseStatementZipStream(
+            ByteArrayInputStream(zipOf("itr_cia_aberta_DRE_con_2024.csv" to dre2024, "itr_cia_aberta_DFC_MI_con_2024.csv" to dfc2024)),
+            targets,
+            isItr = true,
+            ytdCarryover = carryover,
+        )
+        val q2025 = CvmStreamParser.parseStatementZipStream(
+            ByteArrayInputStream(zipOf("itr_cia_aberta_DRE_con_2025.csv" to dre2025, "itr_cia_aberta_DFC_MI_con_2025.csv" to dfc2025)),
+            targets,
+            isItr = true,
+            ytdCarryover = carryover,
+        ).associateBy { it.periodEnd }
+
+        val q3 = q2025["2025-03-31"]
+        assertNotNull("Q3 2025-03-31 deve ser decumulado usando carryover 6M de 2024-12-31", q3)
+        assertEquals(130_000_000.0, q3!!.revenue!!, 1.0)
+        assertEquals(15_000_000.0, q3.netIncome!!, 1.0)
+        assertEquals(18_000_000.0, q3.operatingCashFlow!!, 1.0)
+        assertEquals(-3_000_000.0, q3.capex!!, 1.0)
+    }
+
     private fun zipOf(vararg entries: Pair<String, String>): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->

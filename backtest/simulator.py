@@ -641,6 +641,13 @@ def run_full_simulation(
         & (pl.col("score_v6") > 0)
         & investable_mask
     )
+    # SYMMETRIC COMPARATIVE POOL (v7 ∩ v6):
+    # Baseline v6 assigns score_v6 == 0 to 100% of loss-making companies, excluding them from base_pool,
+    # whereas Candidate v7 keeps them in cand_pool with LOSS_CAP <= 35 (all falling into Q1).
+    # Comparative quintiles, deciles, and Spearman IC MUST evaluate v7 and v6 on the EXACT same
+    # symmetric pool (sym_pool), while loss-making observations (loss_pool) are audited separately.
+    sym_pool = cand_pool.filter(pl.col("score_v6").is_not_null() & (pl.col("score_v6") > 0))
+    loss_pool = cand_pool.filter(pl.col("score_v6").is_null() | (pl.col("score_v6") <= 0))
 
     # Compute all 5 mandatory verdicts
     analysis: dict[str, Any] = {
@@ -656,6 +663,7 @@ def run_full_simulation(
         "main_df": main_df,
         "cand_pool": cand_pool,
         "base_pool": base_pool,
+        "sym_pool": sym_pool,
     }
 
     windows_to_eval = [
@@ -668,6 +676,8 @@ def run_full_simulation(
         m_all = main_df.filter(pl.col("market") == mkt)
         m_cand = cand_pool.filter(pl.col("market") == mkt)
         m_base = base_pool.filter(pl.col("market") == mkt)
+        m_sym = sym_pool.filter(pl.col("market") == mkt)
+        m_loss = loss_pool.filter(pl.col("market") == mkt)
         m_bm = bm_df.filter((pl.col("market") == mkt) & (pl.col("symbol") == BENCHMARK_BY_MARKET[mkt][0]))
         bm_by_year = {r["rebalance_date"]: r["return_12m"] for r in m_bm.to_dicts() if r["return_12m"] is not None}
 
@@ -701,6 +711,8 @@ def run_full_simulation(
         for w_label, w_filter in windows_to_eval:
             wc = m_cand if w_filter is None else m_cand.filter(pl.col("window_name") == w_filter)
             wb = m_base if w_filter is None else m_base.filter(pl.col("window_name") == w_filter)
+            wsym = m_sym if w_filter is None else m_sym.filter(pl.col("window_name") == w_filter)
+            wloss = m_loss if w_filter is None else m_loss.filter(pl.col("window_name") == w_filter)
             wa = m_all if w_filter is None else m_all.filter(pl.col("window_name") == w_filter)
 
             top20_v7 = _select_top_n_yearly(wc, "score_v7", 20)
@@ -708,32 +720,55 @@ def run_full_simulation(
             top20_v7_ex3 = _select_top_n_yearly(wc, "score_v7", 20, exclude_tickers=top3_set)
             top20_v6_ex3 = _select_top_n_yearly(wb, "score_v6", 20, exclude_tickers=top3_set)
 
-            # Equal-weight universe & benchmark over same dates
+            # Equal-weight universe (full eligible wc AND symmetric wsym) & benchmark over same dates
             univ_by_year = {}
             for (rdate,), grp in wc.sort("rebalance_date").group_by(["rebalance_date"], maintain_order=True):
                 v = grp.filter(pl.col("return_12m").is_not_null())
                 if v.height > 0:
                     univ_by_year[rdate] = float(v["return_12m"].mean())
+            sym_ew_by_year = {}
+            for (rdate,), grp in wsym.sort("rebalance_date").group_by(["rebalance_date"], maintain_order=True):
+                v = grp.filter(pl.col("return_12m").is_not_null())
+                if v.height > 0:
+                    sym_ew_by_year[rdate] = float(v["return_12m"].mean())
             dates_in_win = sorted(univ_by_year.keys())
             bm_vals = [bm_by_year[d] for d in dates_in_win if d in bm_by_year]
             bm_cagr, bm_cum = _compound_cagr(bm_vals)
             univ_cagr, univ_cum = _compound_cagr([univ_by_year[d] for d in dates_in_win])
+            sym_ew_vals = [sym_ew_by_year[d] for d in sorted(sym_ew_by_year.keys())]
+            sym_ew_cagr, sym_ew_cum = _compound_cagr(sym_ew_vals)
+
+            # Separate audit of loss-making / v6-excluded observations (LOSS_CAP <= 35)
+            wloss_ret = wloss.filter(pl.col("return_12m").is_not_null())
+            wloss_blow = wloss.filter(pl.col("is_operational_blowup").is_not_null())
+            loss_cap_audit = {
+                "n_obs": wloss.height,
+                "n_with_12m": wloss_ret.height,
+                "mean_12m": float(wloss_ret["return_12m"].mean()) if wloss_ret.height > 0 else None,
+                "blowup_rate": float(wloss_blow["is_operational_blowup"].mean()) if wloss_blow.height > 0 else None,
+                "blowup_n": wloss_blow.height,
+            }
 
             # Universe operational blowup base rate (ALL issuers with T+1 filings, EVEN without prices!)
             wa_blow = wa.filter(pl.col("is_operational_blowup").is_not_null())
             univ_blow_rate = float(wa_blow["is_operational_blowup"].mean()) if wa_blow.height > 0 else None
 
             mkt_res["windows"][w_label] = {
-                "quintiles_12m_v7": _compute_bucket_ladder(wc, "score_v7", "return_12m", 5),
-                "quintiles_12m_v6": _compute_bucket_ladder(wb, "score_v6", "return_12m", 5),
-                "quintiles_24m_v7": _compute_bucket_ladder(wc, "score_v7", "return_24m", 5),
-                "quintiles_24m_v6": _compute_bucket_ladder(wb, "score_v6", "return_24m", 5),
-                "deciles_12m_v7": _compute_bucket_ladder(wc, "score_v7", "return_12m", 10),
-                "deciles_12m_v6": _compute_bucket_ladder(wb, "score_v6", "return_12m", 10),
-                "ic_12m_v7": _compute_ic_stats(wc, "score_v7", "return_12m"),
-                "ic_12m_v6": _compute_ic_stats(wb, "score_v6", "return_12m"),
-                "ic_24m_v7": _compute_ic_stats(wc, "score_v7", "return_24m"),
-                "ic_24m_v6": _compute_ic_stats(wb, "score_v6", "return_24m"),
+                "sym_pool_n": wsym.height,
+                "full_pool_n": wc.height,
+                "quintiles_12m_v7": _compute_bucket_ladder(wsym, "score_v7", "return_12m", 5),
+                "quintiles_12m_v6": _compute_bucket_ladder(wsym, "score_v6", "return_12m", 5),
+                "quintiles_24m_v7": _compute_bucket_ladder(wsym, "score_v7", "return_24m", 5),
+                "quintiles_24m_v6": _compute_bucket_ladder(wsym, "score_v6", "return_24m", 5),
+                "deciles_12m_v7": _compute_bucket_ladder(wsym, "score_v7", "return_12m", 10),
+                "deciles_12m_v6": _compute_bucket_ladder(wsym, "score_v6", "return_12m", 10),
+                "ic_12m_v7": _compute_ic_stats(wsym, "score_v7", "return_12m"),
+                "ic_12m_v6": _compute_ic_stats(wsym, "score_v6", "return_12m"),
+                "ic_24m_v7": _compute_ic_stats(wsym, "score_v7", "return_24m"),
+                "ic_24m_v6": _compute_ic_stats(wsym, "score_v6", "return_24m"),
+                "quintiles_12m_v7_full_pool": _compute_bucket_ladder(wc, "score_v7", "return_12m", 5),
+                "ic_12m_v7_full_pool": _compute_ic_stats(wc, "score_v7", "return_12m"),
+                "loss_cap_audit": loss_cap_audit,
                 "top20_v7": _portfolio_summary(top20_v7, "return_12m"),
                 "top20_v6": _portfolio_summary(top20_v6, "return_12m"),
                 "top20_v7_ex_top3": _portfolio_summary(top20_v7_ex3, "return_12m"),
@@ -742,8 +777,15 @@ def run_full_simulation(
                     "cagr": univ_cagr,
                     "cum_return": univ_cum,
                     "mean_annual": float(np.mean(list(univ_by_year.values()))) if univ_by_year else None,
+                    "worst_year": min(univ_by_year.values()) if univ_by_year else None,
                     "blowup_rate": univ_blow_rate,
                     "blowup_n": wa_blow.height,
+                },
+                "universe_ew_sym": {
+                    "cagr": sym_ew_cagr,
+                    "cum_return": sym_ew_cum,
+                    "mean_annual": float(np.mean(sym_ew_vals)) if sym_ew_vals else None,
+                    "worst_year": min(sym_ew_vals) if sym_ew_vals else None,
                 },
                 "benchmark": {
                     "cagr": bm_cagr,

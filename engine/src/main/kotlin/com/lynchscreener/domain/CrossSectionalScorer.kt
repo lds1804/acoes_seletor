@@ -150,13 +150,6 @@ object CrossSectionalScorer {
         Array(101) { p -> "Percentil $p% intra-setor/classe ($desc)." }
     }
 
-    private class EvaluatedRow(
-        val index: Int,
-        val input: CompanyScoringInput,
-        val metrics: FundamentalMetricsCalculator.ComputedMetrics,
-        val gate: DataQualityGate.GateResult,
-    )
-
     fun evaluateUniverse(
         inputs: List<CompanyScoringInput>,
         asOfDate: String? = null,
@@ -165,26 +158,39 @@ object CrossSectionalScorer {
         val total = inputs.size
         if (total == 0) return emptyList()
 
+        val scorerScratch = scorerScratchHolder.get()
+        scorerScratch.ensureUniverseCapacity(total)
         val out = arrayOfNulls<ScreenerEvaluation>(total)
-        val brEligible = ArrayList<EvaluatedRow>(total)
-        val usEligible = ArrayList<EvaluatedRow>(total)
+        val allMetrics = scorerScratch.allMetrics
+        val allGates = scorerScratch.allGates
+        val brIndices = scorerScratch.brIndices
+        val usIndices = scorerScratch.usIndices
+        val metricsScratch = scorerScratch.metricsScratch
+        var brCount = 0
+        var usCount = 0
 
         for (i in 0 until total) {
             val inp = inputs[i]
-            val m = FundamentalMetricsCalculator.compute(inp, asOfDate, growthWindowYears)
+            val m = FundamentalMetricsCalculator.computeInto(inp, asOfDate, growthWindowYears, metricsScratch)
             val g = DataQualityGate.evaluate(inp, m)
-            val row = EvaluatedRow(i, inp, m, g)
             if (g.isQuarantined) {
-                out[i] = buildQuarantined(row)
-            } else if (inp.market == Market.BR) {
-                brEligible.add(row)
+                out[i] = buildQuarantined(inp, m, g)
             } else {
-                usEligible.add(row)
+                allMetrics[i] = m
+                allGates[i] = g
+                if (inp.market == Market.BR) {
+                    brIndices[brCount++] = i
+                } else {
+                    usIndices[usCount++] = i
+                }
             }
         }
 
-        if (brEligible.isNotEmpty()) scoreMarketEligible(brEligible, out)
-        if (usEligible.isNotEmpty()) scoreMarketEligible(usEligible, out)
+        if (brCount > 0) scoreMarketEligible(inputs, scorerScratch, brIndices, brCount, out)
+        if (usCount > 0) scoreMarketEligible(inputs, scorerScratch, usIndices, usCount, out)
+
+        Arrays.fill(allMetrics, 0, total, null)
+        Arrays.fill(allGates, 0, total, null)
 
         return ArrayList<ScreenerEvaluation>(total).apply {
             for (i in 0 until total) {
@@ -193,9 +199,13 @@ object CrossSectionalScorer {
         }
     }
 
-    private fun buildQuarantined(r: EvaluatedRow): ScreenerEvaluation {
+    private fun buildQuarantined(
+        input: CompanyScoringInput,
+        metrics: FundamentalMetricsCalculator.ComputedMetrics,
+        gate: DataQualityGate.GateResult,
+    ): ScreenerEvaluation {
         val comps = ArrayList<ScoreComponent>(2)
-        for (flag in r.gate.flags) {
+        for (flag in gate.flags) {
             if (flag.quarantines) {
                 comps.add(
                     ScoreComponent(
@@ -209,40 +219,43 @@ object CrossSectionalScorer {
             }
         }
         return ScreenerEvaluation(
-            ticker = r.input.ticker,
-            market = r.input.market,
+            ticker = input.ticker,
+            market = input.market,
             score = 0,
             category = LynchCategory.UNRATED,
             qualityStatus = QualityStatus.QUARANTINED,
-            qualityFlags = r.gate.flags,
+            qualityFlags = gate.flags,
             valuationPercentile = null,
             profitabilityPercentile = null,
             growthPercentile = null,
             qualityPercentile = null,
             metricCoverage = 0.0,
-            metrics = r.metrics,
+            metrics = metrics,
             components = comps,
         )
     }
 
     private fun scoreMarketEligible(
-        eligible: List<EvaluatedRow>,
+        inputs: List<CompanyScoringInput>,
+        scorerScratch: ScorerScratch,
+        eligibleIndices: IntArray,
+        n: Int,
         out: Array<ScreenerEvaluation?>,
     ) {
-        val n = eligible.size
-
-        val numClasses = AssetClass.entries.size
-        val scorerScratch = scorerScratchHolder.get()
-        scorerScratch.ensureCapacity(n)
+        scorerScratch.ensureMarketCapacity(n)
+        val allMetrics = scorerScratch.allMetrics
+        val eligibleMetrics = scorerScratch.eligibleMetrics
         val classIds = scorerScratch.classIds
         val sectorIds = if (USE_SECTOR_BLEND) IntArray(n) { -1 } else EMPTY_INT_ARRAY
         var numSectors = 0
         if (USE_SECTOR_BLEND) {
             val sectorMap = HashMap<String, Int>(32)
             for (i in 0 until n) {
-                val r = eligible[i]
-                classIds[i] = r.input.assetClass.ordinal
-                val sec = r.input.sector
+                val u = eligibleIndices[i]
+                val inp = inputs[u]
+                eligibleMetrics[i] = allMetrics[u]
+                classIds[i] = inp.assetClass.ordinal
+                val sec = inp.sector
                 if (!sec.isNullOrBlank()) {
                     var id = sectorMap[sec]
                     if (id == null) {
@@ -255,24 +268,30 @@ object CrossSectionalScorer {
             numSectors = sectorMap.size
         } else {
             for (i in 0 until n) {
-                classIds[i] = eligible[i].input.assetClass.ordinal
+                val u = eligibleIndices[i]
+                eligibleMetrics[i] = allMetrics[u]
+                classIds[i] = inputs[u].assetClass.ordinal
             }
         }
 
         // Reusable ThreadLocal scratch buffers shared across ALL metric pools & 4 pillar re-ranks
-        val scratch = PoolScratch(
-            rawBuf = scorerScratch.rawBuf,
-            allSortedBuf = scorerScratch.allSortedBuf,
-            classBuf = scorerScratch.classBuf,
-            sectorBuf = if (USE_SECTOR_BLEND) DoubleArray(n) else EMPTY_DOUBLE_ARRAY,
-            classCounts = scorerScratch.classCounts,
-            classStarts = scorerScratch.classStarts,
-            classOffsets = scorerScratch.classOffsets,
-            sectorCounts = if (USE_SECTOR_BLEND) IntArray(numSectors) else EMPTY_INT_ARRAY,
-            sectorStarts = if (USE_SECTOR_BLEND) IntArray(numSectors) else EMPTY_INT_ARRAY,
-            sectorOffsets = if (USE_SECTOR_BLEND) IntArray(numSectors) else EMPTY_INT_ARRAY,
-            numSectors = numSectors,
-        )
+        val scratch = if (USE_SECTOR_BLEND) {
+            PoolScratch(
+                rawBuf = scorerScratch.rawBuf,
+                allSortedBuf = scorerScratch.allSortedBuf,
+                classBuf = scorerScratch.classBuf,
+                sectorBuf = DoubleArray(n),
+                classCounts = scorerScratch.classCounts,
+                classStarts = scorerScratch.classStarts,
+                classOffsets = scorerScratch.classOffsets,
+                sectorCounts = IntArray(numSectors),
+                sectorStarts = IntArray(numSectors),
+                sectorOffsets = IntArray(numSectors),
+                numSectors = numSectors,
+            )
+        } else {
+            scorerScratch.poolScratch
+        }
 
         val mNF = 1 shl AssetClass.NON_FINANCIAL.ordinal
         val mFIN = 1 shl AssetClass.FINANCIAL.ordinal
@@ -283,31 +302,31 @@ object CrossSectionalScorer {
         val mAll = mNF or mFIN or mCYC or mREIT
         val metricBufs = scorerScratch.metricBufs
 
-        val pEvEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_EV_EBIT], M_EV_EBIT, mNfCyc)
-        val pFcfYield = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_FCF_YIELD], M_FCF_YIELD, mNfCyc)
-        val pPegy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_PEGY], M_PEGY, mNF or mFinReit)
-        val pPbAdjRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_PB_ADJ_ROE], M_PB_ADJ_ROE, mFinReit)
-        val pPe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_PE], M_PE, mFinReit)
-        val pDy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_DY], M_DY, mFinReit)
+        val pEvEbit = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_EV_EBIT], M_EV_EBIT, mNfCyc)
+        val pFcfYield = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_FCF_YIELD], M_FCF_YIELD, mNfCyc)
+        val pPegy = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_PEGY], M_PEGY, mNF or mFinReit)
+        val pPbAdjRoe = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_PB_ADJ_ROE], M_PB_ADJ_ROE, mFinReit)
+        val pPe = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_PE], M_PE, mFinReit)
+        val pDy = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_DY], M_DY, mFinReit)
 
-        val pRoic = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_ROIC], M_ROIC, mNF)
-        val pRoic3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_ROIC_3Y], M_ROIC_3Y, mNF)
-        val pRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_ROE], M_ROE, mAll)
-        val pRoe3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_ROE_3Y], M_ROE_3Y, mNF or mFinReit)
-        val pRoeStd = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_ROE_STD], M_ROE_STD, mFinReit)
+        val pRoic = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_ROIC], M_ROIC, mNF)
+        val pRoic3y = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_ROIC_3Y], M_ROIC_3Y, mNF)
+        val pRoe = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_ROE], M_ROE, mAll)
+        val pRoe3y = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_ROE_3Y], M_ROE_3Y, mNF or mFinReit)
+        val pRoeStd = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_ROE_STD], M_ROE_STD, mFinReit)
 
-        val pGrowth = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_GROWTH], M_GROWTH, mAll)
-        val pRevYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_REV_YOY], M_REV_YOY, mNF or mFinReit)
-        val pEarnYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_EARN_YOY], M_EARN_YOY, mFinReit)
-        val pMarginDelta = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_MARGIN_DELTA], M_MARGIN_DELTA, mNfCyc)
+        val pGrowth = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_GROWTH], M_GROWTH, mAll)
+        val pRevYoY = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_REV_YOY], M_REV_YOY, mNF or mFinReit)
+        val pEarnYoY = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_EARN_YOY], M_EARN_YOY, mFinReit)
+        val pMarginDelta = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_MARGIN_DELTA], M_MARGIN_DELTA, mNfCyc)
 
-        val pCashConv = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_CASH_CONV], M_CASH_CONV, mNfCyc)
-        val pDilution = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_DILUTION], M_DILUTION, mNF)
-        val pNetDebtEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_NET_DEBT_EBIT], M_NET_DEBT_EBIT, mNfCyc)
-        val pProfitConsist = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, metricBufs[M_PROFIT_CONSIST], M_PROFIT_CONSIST, mCYC or mFinReit)
-        val pEarnVol = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_EARN_VOL], M_EARN_VOL, mFinReit)
-        val pPayoutCoh = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_PAYOUT_COH], M_PAYOUT_COH, mFinReit)
-        val pPb = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, metricBufs[M_PB], M_PB, mCYC)
+        val pCashConv = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_CASH_CONV], M_CASH_CONV, mNfCyc)
+        val pDilution = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_DILUTION], M_DILUTION, mNF)
+        val pNetDebtEbit = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_NET_DEBT_EBIT], M_NET_DEBT_EBIT, mNfCyc)
+        val pProfitConsist = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, false, scratch, metricBufs[M_PROFIT_CONSIST], M_PROFIT_CONSIST, mCYC or mFinReit)
+        val pEarnVol = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_EARN_VOL], M_EARN_VOL, mFinReit)
+        val pPayoutCoh = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_PAYOUT_COH], M_PAYOUT_COH, mFinReit)
+        val pPb = buildMetricPoolPrimitive(eligibleMetrics, n, classIds, sectorIds, true, scratch, metricBufs[M_PB], M_PB, mCYC)
 
         val valArr = scorerScratch.valArr
         val profArr = scorerScratch.profArr
@@ -320,9 +339,8 @@ object CrossSectionalScorer {
         Arrays.fill(qualArr, 0, n, Double.NaN)
 
         for (i in 0 until n) {
-            val r = eligible[i]
-            val m = r.metrics
-            val ac = r.input.assetClass
+            val m = eligibleMetrics[i]!!
+            val ac = m.assetClass
             var availableMetrics = 0
             var expectedMetrics = 0
 
@@ -442,9 +460,9 @@ object CrossSectionalScorer {
 
         // Growth gate: a company whose robust EPS growth is negative cannot earn a high growth percentile.
         for (i in 0 until n) {
-            val g = eligible[i].metrics.robustGrowth
+            val g = eligibleMetrics[i]!!._robustGrowth
             val gp = pGrowth[i]
-            if (g != null && g < 0.0 && !growArr[i].isNaN() && !gp.isNaN()) {
+            if (!g.isNaN() && g < 0.0 && !growArr[i].isNaN() && !gp.isNaN()) {
                 val ceil = if (g < GROWTH_GATE_SEVERE) {
                     minOf(gp + GROWTH_GATE_SEVERE_BONUS, GROWTH_GATE_SEVERE_CEIL)
                 } else {
@@ -456,35 +474,41 @@ object CrossSectionalScorer {
 
         // Preserve explicit 95th-percentile floor for capital-negative NON_FINANCIAL compounders with positive NOPAT
         for (i in 0 until n) {
-            if (eligible[i].input.assetClass == AssetClass.NON_FINANCIAL &&
-                eligible[i].metrics.isCapitalNegativeCompounder
-            ) {
+            val m = eligibleMetrics[i]!!
+            if (m.assetClass == AssetClass.NON_FINANCIAL && m.isCapitalNegativeCompounder) {
                 profArr[i] = CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE
             }
         }
 
-        emitEligibleEvaluations(eligible, classIds, valArr, profArr, growArr, qualArr, covArr, scorerScratch.rawComp, out)
+        emitEligibleEvaluations(inputs, scorerScratch, eligibleIndices, n, out)
+        Arrays.fill(eligibleMetrics, 0, n, null)
     }
 
     private fun emitEligibleEvaluations(
-        eligible: List<EvaluatedRow>,
-        classIds: IntArray,
-        valArr: DoubleArray,
-        profArr: DoubleArray,
-        growArr: DoubleArray,
-        qualArr: DoubleArray,
-        covArr: DoubleArray,
-        rawComp: DoubleArray,
+        inputs: List<CompanyScoringInput>,
+        scorerScratch: ScorerScratch,
+        eligibleIndices: IntArray,
+        n: Int,
         out: Array<ScreenerEvaluation?>,
     ) {
-        val n = eligible.size
+        val classIds = scorerScratch.classIds
+        val valArr = scorerScratch.valArr
+        val profArr = scorerScratch.profArr
+        val growArr = scorerScratch.growArr
+        val qualArr = scorerScratch.qualArr
+        val covArr = scorerScratch.covArr
+        val rawComp = scorerScratch.rawComp
+        val eligibleMetrics = scorerScratch.eligibleMetrics
+        val allGates = scorerScratch.allGates
 
         // Align 4-pillar composite dispersion across AssetClasses (when classCount >= 10) so
         // lower inter-pillar covariance (e.g. FINANCIAL) does not compress its upper tail vs REIT/NON_FINANCIAL.
         var allSum = 0.0
         val numClasses = AssetClass.entries.size
-        val cCnt = IntArray(numClasses)
-        val cSum = DoubleArray(numClasses)
+        val cCnt = scorerScratch.cCnt
+        val cSum = scorerScratch.cSum
+        Arrays.fill(cCnt, 0)
+        Arrays.fill(cSum, 0.0)
         for (i in 0 until n) {
             val v = if (valArr[i].isNaN()) 50.0 else valArr[i]
             val p = if (profArr[i].isNaN()) 50.0 else profArr[i]
@@ -499,8 +523,12 @@ object CrossSectionalScorer {
         }
         val allMean = if (n > 0) allSum / n.toDouble() else 50.0
         var allVarSum = 0.0
-        val cMean = DoubleArray(numClasses) { c -> if (cCnt[c] > 0) cSum[c] / cCnt[c].toDouble() else 50.0 }
-        val cVarSum = DoubleArray(numClasses)
+        val cMean = scorerScratch.cMean
+        val cVarSum = scorerScratch.cVarSum
+        for (c in 0 until numClasses) {
+            cMean[c] = if (cCnt[c] > 0) cSum[c] / cCnt[c].toDouble() else 50.0
+            cVarSum[c] = 0.0
+        }
         for (i in 0 until n) {
             val dAll = rawComp[i] - allMean
             allVarSum += dAll * dAll
@@ -509,12 +537,17 @@ object CrossSectionalScorer {
             cVarSum[c] += dC * dC
         }
         val allStd = if (n > 1) sqrt(allVarSum / n.toDouble()) else 0.0
-        val cStd = DoubleArray(numClasses) { c -> if (cCnt[c] > 1) sqrt(cVarSum[c] / cCnt[c].toDouble()) else 0.0 }
+        val cStd = scorerScratch.cStd
+        for (c in 0 until numClasses) {
+            cStd[c] = if (cCnt[c] > 1) sqrt(cVarSum[c] / cCnt[c].toDouble()) else 0.0
+        }
 
         for (i in 0 until n) {
-            val r = eligible[i]
-            val m = r.metrics
-            val ac = r.input.assetClass
+            val u = eligibleIndices[i]
+            val inp = inputs[u]
+            val m = eligibleMetrics[i]!!
+            val gate = allGates[u]!!
+            val ac = inp.assetClass
             val valPct = valArr[i]
             val profPct = profArr[i]
             val growPct = growArr[i]
@@ -542,7 +575,7 @@ object CrossSectionalScorer {
                 0.0
             }
             val totalRiskPenalty = cyclicalPenalty + lossSeriesPenalty
-            val lossMaking = m.ttmNetIncome != null && m.ttmNetIncome <= 0.0
+            val lossMaking = !m._ttmNetIncome.isNaN() && m._ttmNetIncome <= 0.0
             val hasIncompleteAccounting = coverage < MIN_FULL_SCORE_COVERAGE
             var cappedDouble = alignedScoreDouble - totalRiskPenalty
             if (lossMaking) {
@@ -552,12 +585,7 @@ object CrossSectionalScorer {
                 cappedDouble = minOf(cappedDouble, INCOMPLETE_DATA_SCORE_CAP.toDouble())
             }
 
-            val valBoxed = if (valPct.isNaN()) null else valPct
-            val profBoxed = if (profPct.isNaN()) null else profPct
-            val growBoxed = if (growPct.isNaN()) null else growPct
-            val qualBoxed = if (qualPct.isNaN()) null else qualPct
-
-            val category = classifyCategory(r, valBoxed, profBoxed, qualBoxed)
+            val category = classifyCategory(inp, m, valPct, profPct, qualPct)
 
             // Non-redundant universal downside-risk guards (identical across BR and US;
             // validated on 2016–2020 diagnostic window). Moderate leverage & cash conversion
@@ -568,21 +596,21 @@ object CrossSectionalScorer {
             }
 
             // Shrinking multi-year earnings cannot enter the Top-20 compounder tier (smooth cap 62 -> 48).
-            val rg = m.robustGrowth
-            if (rg != null && rg < 0.0) {
+            val rg = m._robustGrowth
+            if (!rg.isNaN() && rg < 0.0) {
                 val t = (-rg / (-NEGATIVE_GROWTH_SEVERE_THRESHOLD)).coerceIn(0.0, 1.0)
                 val negGrowthCap = NEGATIVE_GROWTH_CAP_AT_ZERO - (NEGATIVE_GROWTH_CAP_AT_ZERO - NEGATIVE_GROWTH_CAP_SEVERE) * t
                 cappedDouble = minOf(cappedDouble, negGrowthCap)
             }
 
             if (ac == AssetClass.NON_FINANCIAL || ac == AssetClass.CYCLICAL) {
-                val cc = m.cashConversion3y
-                if (cc != null && cc < 0.0) {
+                val cc = m._cashConversion3y
+                if (!cc.isNaN() && cc < 0.0) {
                     cappedDouble = minOf(cappedDouble, NEGATIVE_CASH_CONVERSION_SCORE_CAP.toDouble())
                 }
-                if (m.ttmEbit != null && m.ttmEbit <= 0.0 &&
-                    m.latestDebt != null && m.latestCash != null &&
-                    (m.latestDebt - m.latestCash) > 0.0
+                if (!m._ttmEbit.isNaN() && m._ttmEbit <= 0.0 &&
+                    !m._latestDebt.isNaN() && !m._latestCash.isNaN() &&
+                    (m._latestDebt - m._latestCash) > 0.0
                 ) {
                     cappedDouble = minOf(cappedDouble, HIGH_LEVERAGE_SCORE_CAP.toDouble())
                 }
@@ -590,76 +618,67 @@ object CrossSectionalScorer {
             val riskCapped = totalRiskPenalty > 0.0 || cappedDouble < preRiskDouble - 1e-9
             val finalScore = cappedDouble.roundToInt().coerceIn(0, 100)
 
-            val comps = ArrayList<ScoreComponent>(if (finalScore != baseInt) 5 else 4)
-            comps.add(
-                ScoreComponent(
-                    key = "valuation",
-                    label = "Valuation (25%)",
-                    points = valPts,
-                    maxPoints = PILLAR_WEIGHT,
-                    rationale = cachedRationale(
-                        valPct,
-                        when (ac) {
-                            AssetClass.NON_FINANCIAL -> RAT_VAL_NF
-                            AssetClass.FINANCIAL, AssetClass.REIT -> RAT_VAL_FIN
-                            AssetClass.CYCLICAL -> RAT_VAL_CYC2
-                        },
-                    ),
-                ),
-            )
-            comps.add(
-                ScoreComponent(
-                    key = "profitability",
-                    label = "Rentabilidade Real (25%)",
-                    points = profPts,
-                    maxPoints = PILLAR_WEIGHT,
-                    rationale = if (ac == AssetClass.NON_FINANCIAL && m.isCapitalNegativeCompounder) {
-                        "Capital investido negativo com NOPAT positivo — percentil 95 (compounder)."
-                    } else {
-                        cachedRationale(
-                            profPct,
-                            when (ac) {
-                                AssetClass.FINANCIAL, AssetClass.REIT -> RAT_PROF_FIN
-                                AssetClass.CYCLICAL -> RAT_PROF_CYC
-                                else -> RAT_PROF_NF
-                            },
-                        )
+            val c0 = ScoreComponent(
+                key = "valuation",
+                label = "Valuation (25%)",
+                points = valPts,
+                maxPoints = PILLAR_WEIGHT,
+                rationale = cachedRationale(
+                    valPct,
+                    when (ac) {
+                        AssetClass.NON_FINANCIAL -> RAT_VAL_NF
+                        AssetClass.FINANCIAL, AssetClass.REIT -> RAT_VAL_FIN
+                        AssetClass.CYCLICAL -> RAT_VAL_CYC2
                     },
                 ),
             )
-            comps.add(
-                ScoreComponent(
-                    key = "growth",
-                    label = "Crescimento e Momentum (25%)",
-                    points = growPts,
-                    maxPoints = PILLAR_WEIGHT,
-                    rationale = cachedRationale(
-                        growPct,
+            val c1 = ScoreComponent(
+                key = "profitability",
+                label = "Rentabilidade Real (25%)",
+                points = profPts,
+                maxPoints = PILLAR_WEIGHT,
+                rationale = if (ac == AssetClass.NON_FINANCIAL && m.isCapitalNegativeCompounder) {
+                    "Capital investido negativo com NOPAT positivo — percentil 95 (compounder)."
+                } else {
+                    cachedRationale(
+                        profPct,
                         when (ac) {
-                            AssetClass.CYCLICAL -> RAT_GROWTH_CYC
-                            AssetClass.FINANCIAL, AssetClass.REIT -> RAT_GROWTH_FIN
-                            else -> RAT_GROWTH
+                            AssetClass.FINANCIAL, AssetClass.REIT -> RAT_PROF_FIN
+                            AssetClass.CYCLICAL -> RAT_PROF_CYC
+                            else -> RAT_PROF_NF
                         },
-                    ),
+                    )
+                },
+            )
+            val c2 = ScoreComponent(
+                key = "growth",
+                label = "Crescimento e Momentum (25%)",
+                points = growPts,
+                maxPoints = PILLAR_WEIGHT,
+                rationale = cachedRationale(
+                    growPct,
+                    when (ac) {
+                        AssetClass.CYCLICAL -> RAT_GROWTH_CYC
+                        AssetClass.FINANCIAL, AssetClass.REIT -> RAT_GROWTH_FIN
+                        else -> RAT_GROWTH
+                    },
                 ),
             )
-            comps.add(
-                ScoreComponent(
-                    key = "quality",
-                    label = "Qualidade e Solidez (25%)",
-                    points = qualPts,
-                    maxPoints = PILLAR_WEIGHT,
-                    rationale = cachedRationale(
-                        qualPct,
-                        when (ac) {
-                            AssetClass.FINANCIAL, AssetClass.REIT -> RAT_QUAL_FIN
-                            AssetClass.CYCLICAL -> RAT_QUAL_CYC
-                            else -> RAT_QUAL_NF
-                        },
-                    ),
+            val c3 = ScoreComponent(
+                key = "quality",
+                label = "Qualidade e Solidez (25%)",
+                points = qualPts,
+                maxPoints = PILLAR_WEIGHT,
+                rationale = cachedRationale(
+                    qualPct,
+                    when (ac) {
+                        AssetClass.FINANCIAL, AssetClass.REIT -> RAT_QUAL_FIN
+                        AssetClass.CYCLICAL -> RAT_QUAL_CYC
+                        else -> RAT_QUAL_NF
+                    },
                 ),
             )
-            if (finalScore != baseInt) {
+            val comps: List<ScoreComponent> = if (finalScore != baseInt) {
                 val riskDominates = riskCapped && !lossMaking
                 val capKey = when {
                     lossMaking -> "LOSS_CAP"
@@ -669,17 +688,21 @@ object CrossSectionalScorer {
                 }
                 val capLabel = when (capKey) {
                     "LOSS_CAP" -> "Ajuste prejuízo TTM"
-                    "RISK_CAP" -> "Teto risco (armadilha/caixa/alavancagem/retração)"
+                    "RISK_CAP" -> "Teto risco (cíclico/série/armadilha/caixa/alavancagem)"
                     "QUALITY_CAP" -> "Teto dados incompletos"
                     else -> "Normalização entre classes"
                 }
                 val capRationale = when (capKey) {
                     "LOSS_CAP" -> "Lucro TTM não-positivo limita a nota a $LOSS_MAKING_SCORE_CAP."
-                    "RISK_CAP" -> "Rampa contínua de risco (armadilha de valor, retração de lucro, FCF/Lucro 3a ou Dív.Líq/EBIT)."
+                    "RISK_CAP" -> "Desconto de risco (setor cíclico, prejuízos na série, armadilha de valor, retração de lucro, FCF/Lucro 3a ou Dív.Líq/EBIT)."
                     "QUALITY_CAP" -> "Cobertura contábil parcial (DFC/dívida ausente ou cobertura < 70%) limita a nota a $INCOMPLETE_DATA_SCORE_CAP."
                     else -> "Ajuste de dispersão do composto para paridade de cauda entre classes de ativos."
                 }
-                comps.add(
+                FixedComponents5(
+                    c0,
+                    c1,
+                    c2,
+                    c3,
                     ScoreComponent(
                         key = capKey,
                         label = capLabel,
@@ -688,19 +711,21 @@ object CrossSectionalScorer {
                         rationale = capRationale,
                     ),
                 )
+            } else {
+                FixedComponents4(c0, c1, c2, c3)
             }
 
-            out[r.index] = ScreenerEvaluation(
-                ticker = r.input.ticker,
-                market = r.input.market,
+            out[u] = ScreenerEvaluation(
+                ticker = inp.ticker,
+                market = inp.market,
                 score = finalScore,
                 category = category,
-                qualityStatus = r.gate.status,
-                qualityFlags = r.gate.flags,
-                valuationPercentile = valBoxed,
-                profitabilityPercentile = profBoxed,
-                growthPercentile = growBoxed,
-                qualityPercentile = qualBoxed,
+                qualityStatus = gate.status,
+                qualityFlags = gate.flags,
+                valuationPercentile = if (valPct.isNaN()) null else valPct,
+                profitabilityPercentile = if (profPct.isNaN()) null else profPct,
+                growthPercentile = if (growPct.isNaN()) null else growPct,
+                qualityPercentile = if (qualPct.isNaN()) null else qualPct,
                 metricCoverage = coverage,
                 metrics = m,
                 components = comps,
@@ -795,49 +820,54 @@ object CrossSectionalScorer {
         else RATIONALE_TABLES[descIdx][pct.roundToInt().coerceIn(0, 100)]
 
     private fun classifyCategory(
-        r: EvaluatedRow,
-        valPct: Double?,
-        profPct: Double?,
-        qualPct: Double?,
+        input: CompanyScoringInput,
+        m: FundamentalMetricsCalculator.ComputedMetrics,
+        valPct: Double,
+        profPct: Double,
+        qualPct: Double,
     ): LynchCategory {
-        val m = r.metrics
-        val ac = r.input.assetClass
-        val lossMaking = m.ttmNetIncome != null && m.ttmNetIncome <= 0.0
+        val ac = input.assetClass
+        val lossMaking = !m._ttmNetIncome.isNaN() && m._ttmNetIncome <= 0.0
         if (lossMaking) {
-            return if ((m.revenueYoY ?: -1.0) > 0.12 && (m.marginDeltaYoY ?: -1.0) > 0.02) {
+            val revYoy = if (m._revenueYoY.isNaN()) -1.0 else m._revenueYoY
+            val marginDelta = if (m._marginDeltaYoY.isNaN()) -1.0 else m._marginDeltaYoY
+            return if (revYoy > 0.12 && marginDelta > 0.02) {
                 LynchCategory.TURNAROUND
             } else {
                 LynchCategory.VALUE_TRAP
             }
         }
 
-        val cheap = (valPct ?: 0.0) >= 65.0 || (m.pe != null && m.pe in 0.0..10.0)
-        val poorFundamentals = (profPct != null && profPct < 25.0) ||
-            ((m.robustGrowth ?: 0.0) < 0.0 && (m.earningsYoY ?: 0.0) < -0.15) ||
-            (m.cashConversion3y != null && m.cashConversion3y < 0.40 && m.lossYearsInLast5 > 0)
+        val vp = if (valPct.isNaN()) 0.0 else valPct
+        val pp = if (profPct.isNaN()) 0.0 else profPct
+        val qp = if (qualPct.isNaN()) 0.0 else qualPct
+        val cheap = vp >= 65.0 || (!m._pe.isNaN() && m._pe in 0.0..10.0)
+        val poorFundamentals = (!profPct.isNaN() && profPct < 25.0) ||
+            ((if (m._robustGrowth.isNaN()) 0.0 else m._robustGrowth) < 0.0 && (if (m._earningsYoY.isNaN()) 0.0 else m._earningsYoY) < -0.15) ||
+            (!m._cashConversion3y.isNaN() && m._cashConversion3y < 0.40 && m.lossYearsInLast5 > 0)
         if (cheap && poorFundamentals) return LynchCategory.VALUE_TRAP
 
         if (ac == AssetClass.CYCLICAL) return LynchCategory.CYCLICAL
 
-        val growth = m.robustGrowth
+        val growth = m._robustGrowth
         if (ac == AssetClass.NON_FINANCIAL &&
-            growth != null && growth >= 0.15 &&
-            (m.revenueYoY == null || m.revenueYoY > 0.0) &&
+            !growth.isNaN() && growth >= 0.15 &&
+            (m._revenueYoY.isNaN() || m._revenueYoY > 0.0) &&
             m.lossYearsInLast5 == 0 &&
-            (profPct ?: 0.0) >= 45.0
+            pp >= 45.0
         ) {
             return LynchCategory.FAST_GROWER
         }
 
-        if (m.pb != null && m.pb < 1.0 &&
-            ((m.netCashToMarketCap ?: 0.0) >= 0.20 ||
-                (LynchScoringEngine.isAssetHeavySector(r.input.sector, r.input.industry) && (m.roic ?: 0.0) >= 0.08))
+        if (!m._pb.isNaN() && m._pb < 1.0 &&
+            ((if (m._netCashToMarketCap.isNaN()) 0.0 else m._netCashToMarketCap) >= 0.20 ||
+                (LynchScoringEngine.isAssetHeavySector(input.sector, input.industry) && (if (m._roic.isNaN()) 0.0 else m._roic) >= 0.08))
         ) {
             return LynchCategory.ASSET_PLAY
         }
 
-        if ((growth != null && growth >= 0.06 && (profPct ?: 0.0) >= 45.0) ||
-            ((profPct ?: 0.0) >= 60.0 && (qualPct ?: 0.0) >= 50.0)
+        if ((!growth.isNaN() && growth >= 0.06 && pp >= 45.0) ||
+            (pp >= 60.0 && qp >= 50.0)
         ) {
             return LynchCategory.STALWART
         }
@@ -852,8 +882,50 @@ object CrossSectionalScorer {
     private val EMPTY_INT_ARRAY = IntArray(0)
     private val EMPTY_DOUBLE_ARRAY = DoubleArray(0)
 
+    private class FixedComponents4(
+        private val c0: ScoreComponent,
+        private val c1: ScoreComponent,
+        private val c2: ScoreComponent,
+        private val c3: ScoreComponent,
+    ) : kotlin.collections.AbstractList<ScoreComponent>() {
+        override val size: Int get() = 4
+        override fun get(index: Int): ScoreComponent = when (index) {
+            0 -> c0
+            1 -> c1
+            2 -> c2
+            3 -> c3
+            else -> throw IndexOutOfBoundsException("Index $index out of bounds for size 4")
+        }
+    }
+
+    private class FixedComponents5(
+        private val c0: ScoreComponent,
+        private val c1: ScoreComponent,
+        private val c2: ScoreComponent,
+        private val c3: ScoreComponent,
+        private val c4: ScoreComponent,
+    ) : kotlin.collections.AbstractList<ScoreComponent>() {
+        override val size: Int get() = 5
+        override fun get(index: Int): ScoreComponent = when (index) {
+            0 -> c0
+            1 -> c1
+            2 -> c2
+            3 -> c3
+            4 -> c4
+            else -> throw IndexOutOfBoundsException("Index $index out of bounds for size 5")
+        }
+    }
+
     private class ScorerScratch {
+        val metricsScratch = FundamentalMetricsCalculator.MetricsScratch()
+        var universeCap = 0
+        var allMetrics = emptyArray<FundamentalMetricsCalculator.ComputedMetrics?>()
+        var allGates = emptyArray<DataQualityGate.GateResult?>()
+        var brIndices = EMPTY_INT_ARRAY
+        var usIndices = EMPTY_INT_ARRAY
+
         var cap = 0
+        var eligibleMetrics = emptyArray<FundamentalMetricsCalculator.ComputedMetrics?>()
         var classIds = EMPTY_INT_ARRAY
         var rawBuf = EMPTY_DOUBLE_ARRAY
         var allSortedBuf = EMPTY_DOUBLE_ARRAY
@@ -868,11 +940,40 @@ object CrossSectionalScorer {
         val classCounts = IntArray(AssetClass.entries.size)
         val classStarts = IntArray(AssetClass.entries.size)
         val classOffsets = IntArray(AssetClass.entries.size)
+        val cCnt = IntArray(AssetClass.entries.size)
+        val cSum = DoubleArray(AssetClass.entries.size)
+        val cMean = DoubleArray(AssetClass.entries.size)
+        val cVarSum = DoubleArray(AssetClass.entries.size)
+        val cStd = DoubleArray(AssetClass.entries.size)
+        var poolScratch = PoolScratch(
+            rawBuf = EMPTY_DOUBLE_ARRAY,
+            allSortedBuf = EMPTY_DOUBLE_ARRAY,
+            classBuf = EMPTY_DOUBLE_ARRAY,
+            sectorBuf = EMPTY_DOUBLE_ARRAY,
+            classCounts = classCounts,
+            classStarts = classStarts,
+            classOffsets = classOffsets,
+            sectorCounts = EMPTY_INT_ARRAY,
+            sectorStarts = EMPTY_INT_ARRAY,
+            sectorOffsets = EMPTY_INT_ARRAY,
+            numSectors = 0,
+        )
 
-        fun ensureCapacity(n: Int) {
+        fun ensureUniverseCapacity(n: Int) {
+            if (n <= universeCap) return
+            val newCap = maxOf(n, maxOf(64, universeCap * 2))
+            universeCap = newCap
+            allMetrics = arrayOfNulls(newCap)
+            allGates = arrayOfNulls(newCap)
+            brIndices = IntArray(newCap)
+            usIndices = IntArray(newCap)
+        }
+
+        fun ensureMarketCapacity(n: Int) {
             if (n <= cap) return
             val newCap = maxOf(n, maxOf(64, cap * 2))
             cap = newCap
+            eligibleMetrics = arrayOfNulls(newCap)
             classIds = IntArray(newCap)
             rawBuf = DoubleArray(newCap)
             allSortedBuf = DoubleArray(newCap)
@@ -886,6 +987,19 @@ object CrossSectionalScorer {
             for (k in metricBufs.indices) {
                 metricBufs[k] = DoubleArray(newCap)
             }
+            poolScratch = PoolScratch(
+                rawBuf = rawBuf,
+                allSortedBuf = allSortedBuf,
+                classBuf = classBuf,
+                sectorBuf = EMPTY_DOUBLE_ARRAY,
+                classCounts = classCounts,
+                classStarts = classStarts,
+                classOffsets = classOffsets,
+                sectorCounts = EMPTY_INT_ARRAY,
+                sectorStarts = EMPTY_INT_ARRAY,
+                sectorOffsets = EMPTY_INT_ARRAY,
+                numSectors = 0,
+            )
         }
     }
 
@@ -911,42 +1025,44 @@ object CrossSectionalScorer {
         m: FundamentalMetricsCalculator.ComputedMetrics,
         metricId: Int,
     ): Double {
-        val raw: Double? = when (metricId) {
-            M_EV_EBIT -> m.evToEbit
-            M_FCF_YIELD -> m.fcfYield
-            M_PEGY -> m.pegy
-            M_PB_ADJ_ROE -> m.pbAdjustedByRoe
-            M_PE -> m.pe
-            M_DY -> m.dividendYieldTtm
-            M_EV_NORM_EBIT -> m.evToNormalizedEbit
-            M_PE_NORM -> m.peNormalized
-            M_ROIC -> m.roic
-            M_ROIC_3Y -> m.roic3yAvg
-            M_ROE -> m.roe
-            M_ROE_3Y -> m.roe3yAvg
-            M_ROE_STD -> m.roe5yStdDev
-            M_GROWTH -> m.robustGrowth
-            M_REV_YOY -> m.revenueYoY
-            M_EARN_YOY -> m.earningsYoY
-            M_MARGIN_DELTA -> m.marginDeltaYoY
-            M_CASH_CONV -> m.cashConversion3y
+        val raw = when (metricId) {
+            M_EV_EBIT -> m._evToEbit
+            M_FCF_YIELD -> m._fcfYield
+            M_PEGY -> m._pegy
+            M_PB_ADJ_ROE -> m._pbAdjustedByRoe
+            M_PE -> m._pe
+            M_DY -> m._dividendYieldTtm
+            M_EV_NORM_EBIT -> m._evToNormalizedEbit
+            M_PE_NORM -> m._peNormalized
+            M_ROIC -> m._roic
+            M_ROIC_3Y -> m._roic3yAvg
+            M_ROE -> m._roe
+            M_ROE_3Y -> m._roe3yAvg
+            M_ROE_STD -> m._roe5yStdDev
+            M_GROWTH -> m._robustGrowth
+            M_REV_YOY -> m._revenueYoY
+            M_EARN_YOY -> m._earningsYoY
+            M_MARGIN_DELTA -> m._marginDeltaYoY
+            M_CASH_CONV -> m._cashConversion3y
             M_DILUTION -> {
-                val dil = m.shareDilution3y ?: return Double.NaN
-                val lev = m.netDebtToEbit
-                if (dil < 0.0 && lev != null && lev > LEVERED_BUYBACK_DEBT_LIMIT) 0.0 else dil
+                val dil = m._shareDilution3y
+                if (dil.isNaN()) return Double.NaN
+                val lev = m._netDebtToEbit
+                if (dil < 0.0 && !lev.isNaN() && lev > LEVERED_BUYBACK_DEBT_LIMIT) 0.0 else dil
             }
-            M_NET_DEBT_EBIT -> m.netDebtToEbit
-            M_PROFIT_CONSIST -> m.profitConsistencyRatio
-            M_EARN_VOL -> m.earningsVolatility
-            M_PAYOUT_COH -> m.payoutCoherence
-            M_PB -> m.pb
-            else -> null
+            M_NET_DEBT_EBIT -> m._netDebtToEbit
+            M_PROFIT_CONSIST -> m._profitConsistencyRatio
+            M_EARN_VOL -> m._earningsVolatility
+            M_PAYOUT_COH -> m._payoutCoherence
+            M_PB -> m._pb
+            else -> Double.NaN
         }
-        return if (raw != null && raw.isFinite()) raw else Double.NaN
+        return if (raw.isFinite()) raw else Double.NaN
     }
 
     private fun buildMetricPoolPrimitive(
-        eligible: List<EvaluatedRow>,
+        eligibleMetrics: Array<FundamentalMetricsCalculator.ComputedMetrics?>,
+        n: Int,
         classIds: IntArray,
         sectorIds: IntArray,
         lowerIsBetter: Boolean,
@@ -955,7 +1071,6 @@ object CrossSectionalScorer {
         metricId: Int,
         classMask: Int,
     ): DoubleArray {
-        val n = eligible.size
         Arrays.fill(result, 0, n, Double.NaN)
         val rawBuf = scratch.rawBuf
         val allSortedBuf = scratch.allSortedBuf
@@ -965,7 +1080,7 @@ object CrossSectionalScorer {
                 rawBuf[i] = Double.NaN
                 continue
             }
-            val v = extractMetricPrimitive(eligible[i].metrics, metricId)
+            val v = extractMetricPrimitive(eligibleMetrics[i]!!, metricId)
             rawBuf[i] = v
             if (!v.isNaN()) {
                 allSortedBuf[validCount++] = v

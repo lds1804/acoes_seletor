@@ -47,19 +47,19 @@ object DataQualityGate {
         // -----------------------------------------------------------------
         // 1. Immediate Quarantine Rules
         // -----------------------------------------------------------------
-        if (metrics.price == null || metrics.price <= 0.0) {
+        if (metrics._price.isNaN() || metrics._price <= 0.0) {
             flags = appendFlag(flags, QualityFlag.MISSING_PRICE)
         }
-        if (metrics.effectiveShares == null || metrics.effectiveShares <= 0.0) {
+        if (metrics._effectiveShares.isNaN() || metrics._effectiveShares <= 0.0) {
             flags = appendFlag(flags, QualityFlag.MISSING_SHARES)
         }
-        if (input.assetClass != AssetClass.FINANCIAL && (metrics.ttmRevenue == null || metrics.ttmRevenue <= 0.0)) {
+        if (input.assetClass != AssetClass.FINANCIAL && (metrics._ttmRevenue.isNaN() || metrics._ttmRevenue <= 0.0)) {
             flags = appendFlag(flags, QualityFlag.MISSING_REVENUE)
         }
-        if (metrics.ttmNetIncome == null) {
+        if (metrics._ttmNetIncome.isNaN()) {
             flags = appendFlag(flags, QualityFlag.MISSING_NET_INCOME)
         }
-        if ((input.assetClass == AssetClass.FINANCIAL || input.assetClass == AssetClass.REIT) && metrics.latestEquity == null) {
+        if ((input.assetClass == AssetClass.FINANCIAL || input.assetClass == AssetClass.REIT) && metrics._latestEquity.isNaN()) {
             flags = appendFlag(flags, QualityFlag.MISSING_EQUITY)
         }
         if (metrics.validAnnualCount < MIN_VALID_ANNUAL_YEARS) {
@@ -73,8 +73,8 @@ object DataQualityGate {
 
         // Unadjusted split/reverse-split detector: symmetric >= 1.50x ratio (catches 2:1 reverse split!)
         // OR >= 35% mismatch between periodEndShares and dilutedShares (catches 1000x XBRL scale bugs).
-        val maxJump = metrics.maxConsecutiveShareJump
-        if ((maxJump != null && maxJump >= MAX_UNADJUSTED_SHARE_JUMP) || metrics.hasShareBasisMismatch) {
+        val maxJump = metrics._maxConsecutiveShareJump
+        if ((!maxJump.isNaN() && maxJump >= MAX_UNADJUSTED_SHARE_JUMP) || metrics.hasShareBasisMismatch) {
             flags = appendFlag(flags, QualityFlag.UNADJUSTED_SHARE_JUMP)
         }
 
@@ -82,25 +82,25 @@ object DataQualityGate {
         // 2. Quality Warnings (scored with full visibility)
         // -----------------------------------------------------------------
         if (input.assetClass != AssetClass.FINANCIAL && input.assetClass != AssetClass.REIT) {
-            val cc = metrics.cashConversion3y
-            if (cc != null && cc < LOW_CASH_CONVERSION_THRESHOLD) {
+            val cc = metrics._cashConversion3y
+            if (!cc.isNaN() && cc < LOW_CASH_CONVERSION_THRESHOLD) {
                 flags = appendFlag(flags, QualityFlag.LOW_CASH_CONVERSION)
             }
-            if (metrics.ttmOcf == null || metrics.ttmCapex == null) {
+            if (metrics._ttmOcf.isNaN() || metrics._ttmCapex.isNaN()) {
                 flags = appendFlag(flags, QualityFlag.MISSING_CASHFLOW_DATA)
             }
-            if (metrics.latestDebt == null || metrics.latestCash == null) {
+            if (metrics._latestDebt.isNaN() || metrics._latestCash.isNaN()) {
                 flags = appendFlag(flags, QualityFlag.MISSING_DEBT_DATA)
             }
         }
 
-        val eq = metrics.latestEquity
-        if (eq != null && (eq <= 0.0 || (metrics.pb != null && metrics.pb > TINY_EQUITY_PB_THRESHOLD))) {
+        val eq = metrics._latestEquity
+        if (!eq.isNaN() && (eq <= 0.0 || (!metrics._pb.isNaN() && metrics._pb > TINY_EQUITY_PB_THRESHOLD))) {
             flags = appendFlag(flags, QualityFlag.NEGATIVE_OR_TINY_EQUITY)
         }
 
-        if ((metrics.revenueYoY != null && metrics.revenueYoY < 0.0) ||
-            (metrics.marginDeltaYoY != null && metrics.marginDeltaYoY < MARGIN_DROP_WARNING_THRESHOLD)
+        if ((!metrics._revenueYoY.isNaN() && metrics._revenueYoY < 0.0) ||
+            (!metrics._marginDeltaYoY.isNaN() && metrics._marginDeltaYoY < MARGIN_DROP_WARNING_THRESHOLD)
         ) {
             flags = appendFlag(flags, QualityFlag.DECELERATING_MOMENTUM)
         }
@@ -109,7 +109,7 @@ object DataQualityGate {
             flags = appendFlag(flags, QualityFlag.LOSS_IN_SERIES)
         }
 
-        if (metrics.ttmNetIncome != null && metrics.ttmNetIncome <= 0.0) {
+        if (!metrics._ttmNetIncome.isNaN() && metrics._ttmNetIncome <= 0.0) {
             flags = appendFlag(flags, QualityFlag.NEGATIVE_TTM_EARNINGS)
         }
 
@@ -141,9 +141,9 @@ object DataQualityGate {
 
         // Check 2: explicit marketCap vs price * periodEndShares / unitDivisor divergence (>15%)
         val snapMc = snap.marketCap
-        val price = m.price
-        val shares = m.effectiveShares
-        if (snapMc != null && snapMc > 0.0 && price != null && price > 0.0 && shares != null && shares > 0.0) {
+        val price = m._price
+        val shares = m._effectiveShares
+        if (snapMc != null && snapMc > 0.0 && !price.isNaN() && price > 0.0 && !shares.isNaN() && shares > 0.0) {
             val div = if (input.market == Market.BR) Units.shareCountDivisor(input.ticker) else 1
             val derivedMc = price * shares / div
             if (abs(snapMc - derivedMc) / snapMc > MAX_IDENTITY_DEVIATION) return true

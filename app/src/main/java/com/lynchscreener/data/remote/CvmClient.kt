@@ -100,6 +100,7 @@ class CvmClient(
         isItr: Boolean,
         targetsByCnpj: Map<String, CvmStreamParser.TargetIssuer>,
         cacheDao: SyncHttpCacheDao? = null,
+        ytdCarryover: MutableMap<String, CvmStreamParser.YtdCarryoverEntry>? = null,
     ): List<FinancialPeriodEntity>? {
         if (targetsByCnpj.isEmpty()) return emptyList()
         val url = if (isItr) CVM_ITR_ZIP.format(year) else CVM_DFP_ZIP.format(year)
@@ -114,6 +115,7 @@ class CvmClient(
                 inputStream = stream,
                 targetsByCnpj = targetsByCnpj,
                 isItr = isItr,
+                ytdCarryover = ytdCarryover,
             )
         }
         return when (res) {

@@ -44,6 +44,7 @@ class CvmEarningsWorker(
     private val partialFile: File get() = File(applicationContext.filesDir, PARTIAL_FILE)
     private val pendingFile: File get() = File(applicationContext.filesDir, PENDING_FILE)
     private val cnpjFile: File get() = File(applicationContext.filesDir, CNPJ_FILE)
+    private val carryoverFile: File get() = File(applicationContext.filesDir, CARRYOVER_FILE)
 
     override suspend fun doWork(): Result {
         val tickers = repository.pendingEarningsTickers().toSet()
@@ -123,12 +124,17 @@ class CvmEarningsWorker(
                 return Result.success()
             }
 
+            val carryover = if (isItr) readCarryover() else null
             val streamedPeriods = client.streamStatementZip(
                 year = year,
                 isItr = isItr,
                 targetsByCnpj = mergedTargets,
                 cacheDao = sr?.httpCacheDao,
+                ytdCarryover = carryover,
             )
+            if (isItr && streamedPeriods != null && carryover != null) {
+                writeCarryover(carryover)
+            }
 
             if (sr != null && streamedPeriods != null && streamedPeriods.isNotEmpty()) {
                 val syncedTickers = streamedPeriods.mapTo(HashSet()) { it.ticker }
@@ -267,7 +273,7 @@ class CvmEarningsWorker(
     }
 
     private fun defaultPackages(): List<String> =
-        HttpConfig.CVM_DFP_YEARS.map { "D$it" } + HttpConfig.CVM_ITR_YEARS.map { "I$it" }
+        HttpConfig.CVM_DFP_YEARS.map { "D$it" } + HttpConfig.CVM_ITR_YEARS.sorted().map { "I$it" }
 
     private fun writePendingPackages(packages: List<String>) {
         runCatching { pendingFile.writeText(json.encodeToString(packages)) }
@@ -289,11 +295,20 @@ class CvmEarningsWorker(
         runCatching { cnpjFile.writeText(json.encodeToString(map)) }
     }
 
+    private fun readCarryover(): MutableMap<String, CvmStreamParser.YtdCarryoverEntry> = runCatching {
+        json.decodeFromString<Map<String, CvmStreamParser.YtdCarryoverEntry>>(carryoverFile.readText()).toMutableMap()
+    }.getOrDefault(mutableMapOf())
+
+    private fun writeCarryover(carryover: Map<String, CvmStreamParser.YtdCarryoverEntry>) {
+        runCatching { carryoverFile.writeText(json.encodeToString(carryover)) }
+    }
+
     private fun cleanup() {
         runCatching {
             partialFile.delete()
             pendingFile.delete()
             cnpjFile.delete()
+            carryoverFile.delete()
             applicationContext.cacheDir.listFiles()
                 ?.filter {
                     it.name.startsWith("dfp_") ||
@@ -308,6 +323,7 @@ class CvmEarningsWorker(
         const val PARTIAL_FILE = "cvm_earnings_partial.json"
         const val PENDING_FILE = "cvm_earnings_pending.json"
         const val CNPJ_FILE = "cvm_ticker_cnpj.json"
+        const val CARRYOVER_FILE = "cvm_itr_carryover.json"
     }
 }
 

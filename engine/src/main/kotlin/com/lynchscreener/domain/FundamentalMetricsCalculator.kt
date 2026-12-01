@@ -27,171 +27,326 @@ object FundamentalMetricsCalculator {
     const val PEGY_GROWTH_CAP = 0.35
     const val PEGY_DY_CAP = 0.08
 
-    data class ComputedMetrics(
+    class ComputedMetrics(
         val ticker: String,
         val market: Market,
         val sector: String?,
         val assetClass: AssetClass,
-        val price: Double?,
-        val effectiveShares: Double?,
-        val marketCap: Double?,
-        val enterpriseValue: Double?,
-        val pe: Double?,
-        val pb: Double?,
-        val pbAdjustedByRoe: Double?,
-        val evToEbit: Double?,
-        val fcf: Double?,
-        val adjFcf: Double?,
-        val fcfYield: Double?,
+        internal val _price: Double,
+        internal val _effectiveShares: Double,
+        internal val _marketCap: Double,
+        internal val _enterpriseValue: Double,
+        internal val _pe: Double,
+        internal val _pb: Double,
+        internal val _pbAdjustedByRoe: Double,
+        internal val _evToEbit: Double,
+        internal val _fcf: Double,
+        internal val _adjFcf: Double,
+        internal val _fcfYield: Double,
         val effectiveTaxRate: Double,
-        val nopat: Double?,
-        val investedCapital: Double?,
-        val roic: Double?,
-        val roic3yAvg: Double?,
+        internal val _nopat: Double,
+        internal val _investedCapital: Double,
+        internal val _roic: Double,
+        internal val _roic3yAvg: Double,
         val isCapitalNegativeCompounder: Boolean,
-        val roe: Double?,
-        val roe3yAvg: Double?,
-        val roe5yStdDev: Double?,
-        val cashConversion: Double?,
-        val cashConversion3y: Double?,
-        val robustGrowth: Double?,
-        val pegy: Double?,
-        val dividendYieldTtm: Double?,
-        val revenueYoY: Double?,
-        val earningsYoY: Double?,
-        val marginDeltaYoY: Double?,
-        val netDebtToEbit: Double?,
-        val netCashToMarketCap: Double?,
-        val shareDilution3y: Double?,
-        val normalizedEbit: Double?,
-        val evToNormalizedEbit: Double?,
-        val peNormalized: Double?,
-        val profitConsistencyRatio: Double?,
-        val earningsVolatility: Double?,
-        val payoutCoherence: Double?,
+        internal val _roe: Double,
+        internal val _roe3yAvg: Double,
+        internal val _roe5yStdDev: Double,
+        internal val _cashConversion: Double,
+        internal val _cashConversion3y: Double,
+        internal val _robustGrowth: Double,
+        internal val _pegy: Double,
+        internal val _dividendYieldTtm: Double,
+        internal val _revenueYoY: Double,
+        internal val _earningsYoY: Double,
+        internal val _marginDeltaYoY: Double,
+        internal val _netDebtToEbit: Double,
+        internal val _netCashToMarketCap: Double,
+        internal val _shareDilution3y: Double,
+        internal val _normalizedEbit: Double,
+        internal val _evToNormalizedEbit: Double,
+        internal val _peNormalized: Double,
+        internal val _profitConsistencyRatio: Double,
+        internal val _earningsVolatility: Double,
+        internal val _payoutCoherence: Double,
         val lossYearsInLast5: Int,
         val validAnnualCount: Int,
         val ttmLabel: String?,
-        val ttmNetIncome: Double?,
-        val ttmPreviousNetIncome: Double?,
-        val ttmRevenue: Double?,
-        val ttmEbit: Double?,
-        val ttmOcf: Double?,
-        val ttmCapex: Double?,
-        val latestEquity: Double?,
-        val latestDebt: Double?,
-        val latestCash: Double?,
-        val maxConsecutiveShareJump: Double?,
+        internal val _ttmNetIncome: Double,
+        internal val _ttmPreviousNetIncome: Double,
+        internal val _ttmRevenue: Double,
+        internal val _ttmEbit: Double,
+        internal val _ttmOcf: Double,
+        internal val _ttmCapex: Double,
+        internal val _latestEquity: Double,
+        internal val _latestDebt: Double,
+        internal val _latestCash: Double,
+        internal val _maxConsecutiveShareJump: Double,
         val hasShareBasisMismatch: Boolean = false,
         val annualNetIncomeHistory: Map<Int, Double>,
-    )
+    ) {
+        val price: Double? get() = unbox(_price)
+        val effectiveShares: Double? get() = unbox(_effectiveShares)
+        val marketCap: Double? get() = unbox(_marketCap)
+        val enterpriseValue: Double? get() = unbox(_enterpriseValue)
+        val pe: Double? get() = unbox(_pe)
+        val pb: Double? get() = unbox(_pb)
+        val pbAdjustedByRoe: Double? get() = unbox(_pbAdjustedByRoe)
+        val evToEbit: Double? get() = unbox(_evToEbit)
+        val fcf: Double? get() = unbox(_fcf)
+        val adjFcf: Double? get() = unbox(_adjFcf)
+        val fcfYield: Double? get() = unbox(_fcfYield)
+        val nopat: Double? get() = unbox(_nopat)
+        val investedCapital: Double? get() = unbox(_investedCapital)
+        val roic: Double? get() = unbox(_roic)
+        val roic3yAvg: Double? get() = unbox(_roic3yAvg)
+        val roe: Double? get() = unbox(_roe)
+        val roe3yAvg: Double? get() = unbox(_roe3yAvg)
+        val roe5yStdDev: Double? get() = unbox(_roe5yStdDev)
+        val cashConversion: Double? get() = unbox(_cashConversion)
+        val cashConversion3y: Double? get() = unbox(_cashConversion3y)
+        val robustGrowth: Double? get() = unbox(_robustGrowth)
+        val pegy: Double? get() = unbox(_pegy)
+        val dividendYieldTtm: Double? get() = unbox(_dividendYieldTtm)
+        val revenueYoY: Double? get() = unbox(_revenueYoY)
+        val earningsYoY: Double? get() = unbox(_earningsYoY)
+        val marginDeltaYoY: Double? get() = unbox(_marginDeltaYoY)
+        val netDebtToEbit: Double? get() = unbox(_netDebtToEbit)
+        val netCashToMarketCap: Double? get() = unbox(_netCashToMarketCap)
+        val shareDilution3y: Double? get() = unbox(_shareDilution3y)
+        val normalizedEbit: Double? get() = unbox(_normalizedEbit)
+        val evToNormalizedEbit: Double? get() = unbox(_evToNormalizedEbit)
+        val peNormalized: Double? get() = unbox(_peNormalized)
+        val profitConsistencyRatio: Double? get() = unbox(_profitConsistencyRatio)
+        val earningsVolatility: Double? get() = unbox(_earningsVolatility)
+        val payoutCoherence: Double? get() = unbox(_payoutCoherence)
+        val ttmNetIncome: Double? get() = unbox(_ttmNetIncome)
+        val ttmPreviousNetIncome: Double? get() = unbox(_ttmPreviousNetIncome)
+        val ttmRevenue: Double? get() = unbox(_ttmRevenue)
+        val ttmEbit: Double? get() = unbox(_ttmEbit)
+        val ttmOcf: Double? get() = unbox(_ttmOcf)
+        val ttmCapex: Double? get() = unbox(_ttmCapex)
+        val latestEquity: Double? get() = unbox(_latestEquity)
+        val latestDebt: Double? get() = unbox(_latestDebt)
+        val latestCash: Double? get() = unbox(_latestCash)
+        val maxConsecutiveShareJump: Double? get() = unbox(_maxConsecutiveShareJump)
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ComputedMetrics) return false
+            return ticker == other.ticker &&
+                market == other.market &&
+                sector == other.sector &&
+                assetClass == other.assetClass &&
+                dEq(_price, other._price) &&
+                dEq(_effectiveShares, other._effectiveShares) &&
+                dEq(_marketCap, other._marketCap) &&
+                dEq(_enterpriseValue, other._enterpriseValue) &&
+                dEq(_pe, other._pe) &&
+                dEq(_pb, other._pb) &&
+                dEq(_pbAdjustedByRoe, other._pbAdjustedByRoe) &&
+                dEq(_evToEbit, other._evToEbit) &&
+                dEq(_fcf, other._fcf) &&
+                dEq(_adjFcf, other._adjFcf) &&
+                dEq(_fcfYield, other._fcfYield) &&
+                effectiveTaxRate == other.effectiveTaxRate &&
+                dEq(_nopat, other._nopat) &&
+                dEq(_investedCapital, other._investedCapital) &&
+                dEq(_roic, other._roic) &&
+                dEq(_roic3yAvg, other._roic3yAvg) &&
+                isCapitalNegativeCompounder == other.isCapitalNegativeCompounder &&
+                dEq(_roe, other._roe) &&
+                dEq(_roe3yAvg, other._roe3yAvg) &&
+                dEq(_roe5yStdDev, other._roe5yStdDev) &&
+                dEq(_cashConversion, other._cashConversion) &&
+                dEq(_cashConversion3y, other._cashConversion3y) &&
+                dEq(_robustGrowth, other._robustGrowth) &&
+                dEq(_pegy, other._pegy) &&
+                dEq(_dividendYieldTtm, other._dividendYieldTtm) &&
+                dEq(_revenueYoY, other._revenueYoY) &&
+                dEq(_earningsYoY, other._earningsYoY) &&
+                dEq(_marginDeltaYoY, other._marginDeltaYoY) &&
+                dEq(_netDebtToEbit, other._netDebtToEbit) &&
+                dEq(_netCashToMarketCap, other._netCashToMarketCap) &&
+                dEq(_shareDilution3y, other._shareDilution3y) &&
+                dEq(_normalizedEbit, other._normalizedEbit) &&
+                dEq(_evToNormalizedEbit, other._evToNormalizedEbit) &&
+                dEq(_peNormalized, other._peNormalized) &&
+                dEq(_profitConsistencyRatio, other._profitConsistencyRatio) &&
+                dEq(_earningsVolatility, other._earningsVolatility) &&
+                dEq(_payoutCoherence, other._payoutCoherence) &&
+                lossYearsInLast5 == other.lossYearsInLast5 &&
+                validAnnualCount == other.validAnnualCount &&
+                ttmLabel == other.ttmLabel &&
+                dEq(_ttmNetIncome, other._ttmNetIncome) &&
+                dEq(_ttmPreviousNetIncome, other._ttmPreviousNetIncome) &&
+                dEq(_ttmRevenue, other._ttmRevenue) &&
+                dEq(_ttmEbit, other._ttmEbit) &&
+                dEq(_ttmOcf, other._ttmOcf) &&
+                dEq(_ttmCapex, other._ttmCapex) &&
+                dEq(_latestEquity, other._latestEquity) &&
+                dEq(_latestDebt, other._latestDebt) &&
+                dEq(_latestCash, other._latestCash) &&
+                dEq(_maxConsecutiveShareJump, other._maxConsecutiveShareJump) &&
+                hasShareBasisMismatch == other.hasShareBasisMismatch &&
+                annualNetIncomeHistory == other.annualNetIncomeHistory
+        }
+
+        override fun hashCode(): Int {
+            var r = ticker.hashCode()
+            r = 31 * r + market.hashCode()
+            r = 31 * r + (sector?.hashCode() ?: 0)
+            r = 31 * r + assetClass.hashCode()
+            r = 31 * r + dHash(_pe)
+            r = 31 * r + dHash(_roic)
+            r = 31 * r + dHash(_robustGrowth)
+            r = 31 * r + validAnnualCount
+            return r
+        }
+
+        override fun toString(): String = "ComputedMetrics(ticker=$ticker, market=$market, pe=$pe, roic=$roic)"
+    }
+
+    private inline fun unbox(v: Double): Double? = if (v.isNaN()) null else v
+
+    private inline fun dEq(a: Double, b: Double): Boolean = (a.isNaN() && b.isNaN()) || a == b
+
+    private inline fun dHash(a: Double): Int = if (a.isNaN()) 0 else a.hashCode()
 
     fun compute(
         input: CompanyScoringInput,
         asOfDate: String? = null,
         growthWindowYears: Int = 7,
+    ): ComputedMetrics = computeInto(input, asOfDate, growthWindowYears, scratchHolder.get())
+
+    internal fun computeInto(
+        input: CompanyScoringInput,
+        asOfDate: String?,
+        growthWindowYears: Int,
+        scratch: MetricsScratch,
     ): ComputedMetrics {
-        val scratch = scratchHolder.get()
         val splits = input.snapshot.splits
         val hasSplits = splits.isNotEmpty()
         val ttmScratch = scratch.ttmScratch
-        val series = TtmReconstructor.reconstructInto(input.periods, splits, asOfDate, ttmScratch)
-        val annuals = series.annuals
+        TtmReconstructor.reconstructInto(input.periods, splits, asOfDate, ttmScratch)
+        val annuals = ttmScratch.annuals
         val annualDays = ttmScratch.annualEpochDays
         val nAnn = annuals.size
-        val ttm = series.currentTtm
-        val prior = series.priorTtm
-        val bal = series.latestBalance
-        val priorBal = series.priorYearBalance
+        val bal = ttmScratch.latestBalance
+        val priorBal = ttmScratch.priorYearBalance
 
-        val price = input.snapshot.price?.takeIf { it > 0.0 && it.isFinite() }
-        val effectiveShares = input.snapshot.sharesOutstanding?.takeIf { it > 0.0 }
-            ?: series.latestPeriodEndShares
-            ?: series.latestDilutedShares
+        val hasTtm = ttmScratch.hasCurr
+        val ttmRev = ttmScratch.currRevenue
+        val ttmEbit = ttmScratch.currEbit
+        val ttmNi = ttmScratch.currNetIncome
+        val ttmOcf = ttmScratch.currOcf
+        val ttmCapex = ttmScratch.currCapex
+        val ttmSbc = ttmScratch.currSbc
+        val ttmDiv = ttmScratch.currDividends
+        val ttmTax = ttmScratch.currTax
+        val ttmPretax = ttmScratch.currPretax
+        val ttmLabel = if (hasTtm) ttmScratch.currLabel else null
+
+        val priorRev = ttmScratch.priorRevenue
+        val priorEbit = ttmScratch.priorEbit
+        val priorNi = ttmScratch.priorNetIncome
+
+        val pRaw = input.snapshot.price
+        val price = if (pRaw != null && pRaw > 0.0 && pRaw.isFinite()) pRaw else Double.NaN
+        val shSnapRaw = input.snapshot.sharesOutstanding
+        val effectiveShares = if (shSnapRaw != null && shSnapRaw > 0.0) shSnapRaw
+        else if (!ttmScratch.latestPeriodEndShares.isNaN()) ttmScratch.latestPeriodEndShares
+        else ttmScratch.latestDilutedShares
 
         val unitDivisor = if (input.market == Market.BR) Units.shareCountDivisor(input.ticker) else 1
-        val marketCap = input.snapshot.marketCap?.takeIf { it > 0.0 && it.isFinite() }
-            ?: if (price != null && effectiveShares != null) {
-                price * effectiveShares / unitDivisor
-            } else {
-                null
-            }
+        val mcSnapRaw = input.snapshot.marketCap
+        val marketCap = if (mcSnapRaw != null && mcSnapRaw > 0.0 && mcSnapRaw.isFinite()) mcSnapRaw
+        else if (!price.isNaN() && !effectiveShares.isNaN()) price * effectiveShares / unitDivisor
+        else Double.NaN
 
-        val debt = bal?.totalDebt?.takeIf { it.isFinite() }
-        val cash = bal?.cashAndEquivalents?.takeIf { it.isFinite() }
-        val equity = bal?.shareholdersEquity?.takeIf { it.isFinite() }
-        val minority = bal?.minorityInterest?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val debtRaw = bal?.totalDebt
+        val debt = if (debtRaw != null && debtRaw.isFinite()) debtRaw else Double.NaN
+        val cashRaw = bal?.cashAndEquivalents
+        val cash = if (cashRaw != null && cashRaw.isFinite()) cashRaw else Double.NaN
+        val eqRaw = bal?.shareholdersEquity
+        val equity = if (eqRaw != null && eqRaw.isFinite()) eqRaw else Double.NaN
+        val minRaw = bal?.minorityInterest
+        val minority = if (minRaw != null && minRaw.isFinite() && minRaw > 0.0) minRaw else 0.0
 
         // Enterprise Value: NEVER fabricate totalDebt=0 or cash=0 when missing.
-        val ev = if (marketCap != null && debt != null && cash != null) {
+        val ev = if (!marketCap.isNaN() && !debt.isNaN() && !cash.isNaN()) {
             marketCap + debt + minority - cash
         } else {
-            null
+            Double.NaN
         }
 
-        val pe = if (marketCap != null && ttm?.netIncome != null && ttm.netIncome > 0.0) {
-            marketCap / ttm.netIncome
+        val pe = if (!marketCap.isNaN() && !ttmNi.isNaN() && ttmNi > 0.0) {
+            marketCap / ttmNi
         } else {
-            null
+            Double.NaN
         }
 
-        val pb = if (marketCap != null && equity != null && equity > 0.0) {
+        val pb = if (!marketCap.isNaN() && !equity.isNaN() && equity > 0.0) {
             marketCap / equity
         } else {
-            null
+            Double.NaN
         }
 
         // Double-negative guard: NEVER produce positive ROE from (-loss) / (-equity).
-        val roe = if (ttm?.netIncome != null && equity != null && equity > 0.0) {
-            ttm.netIncome / equity
+        val roe = if (!ttmNi.isNaN() && !equity.isNaN() && equity > 0.0) {
+            ttmNi / equity
         } else {
-            null
+            Double.NaN
         }
 
-        val evToEbit = if (ev != null && ev > 0.0 && ttm?.ebit != null && ttm.ebit > 0.0) {
-            ev / ttm.ebit
+        val evToEbit = if (!ev.isNaN() && ev > 0.0 && !ttmEbit.isNaN() && ttmEbit > 0.0) {
+            ev / ttmEbit
         } else {
-            null
+            Double.NaN
         }
 
         // FCF & AdjFCF: NEVER silently treat missing capex as 0.0.
-        val fcf = if (ttm?.operatingCashFlow != null && ttm.capex != null) {
-            ttm.operatingCashFlow - abs(ttm.capex)
+        val fcf = if (!ttmOcf.isNaN() && !ttmCapex.isNaN()) {
+            ttmOcf - abs(ttmCapex)
         } else {
-            null
+            Double.NaN
         }
-        val adjFcf = if (fcf != null) {
-            fcf - (ttm?.stockBasedCompensation?.let { abs(it) } ?: 0.0)
+        val adjFcf = if (!fcf.isNaN()) {
+            fcf - (if (!ttmSbc.isNaN()) abs(ttmSbc) else 0.0)
         } else {
-            null
+            Double.NaN
         }
 
-        val fcfYield = if (ev != null && ev > 0.0 && adjFcf != null) {
+        val fcfYield = if (!ev.isNaN() && ev > 0.0 && !adjFcf.isNaN()) {
             adjFcf / ev
         } else {
-            null
+            Double.NaN
         }
 
-        val taxRate = effectiveTaxRate(ttm?.taxExpense, ttm?.pretaxIncome, ttm?.netIncome)
-        val nopat = ttm?.ebit?.let { it * (1.0 - taxRate) }
+        val taxRate = effectiveTaxRateD(ttmTax, ttmPretax, ttmNi)
+        val nopat = if (!ttmEbit.isNaN()) ttmEbit * (1.0 - taxRate) else Double.NaN
 
-        val icCurr = investedCapital(debt, equity, minority, cash)
-        val icPrev = priorBal?.let {
-            investedCapital(
-                it.totalDebt,
-                it.shareholdersEquity,
-                it.minorityInterest?.takeIf { m -> m > 0.0 } ?: 0.0,
-                it.cashAndEquivalents,
+        val icCurr = investedCapitalD(debt, equity, minority, cash)
+        val icPrev = if (priorBal != null) {
+            val pm = priorBal.minorityInterest
+            val pMin = if (pm != null && pm > 0.0) pm else 0.0
+            investedCapitalD(
+                priorBal.totalDebt ?: Double.NaN,
+                priorBal.shareholdersEquity ?: Double.NaN,
+                pMin,
+                priorBal.cashAndEquivalents ?: Double.NaN,
             )
+        } else {
+            Double.NaN
         }
-        val avgIc = if (icCurr != null && icPrev != null && icCurr > 0.0 && icPrev > 0.0) {
+        val avgIc = if (!icCurr.isNaN() && !icPrev.isNaN() && icCurr > 0.0 && icPrev > 0.0) {
             (icCurr + icPrev) / 2.0
         } else {
             icCurr
         }
 
-        val isCapitalNegativeTtm = avgIc != null && avgIc <= 0.0 && nopat != null && nopat > 0.0
-        val roic = if (nopat != null && avgIc != null && avgIc > 0.0) nopat / avgIc else null
+        val isCapitalNegativeTtm = !avgIc.isNaN() && avgIc <= 0.0 && !nopat.isNaN() && nopat > 0.0
+        val roic = if (!nopat.isNaN() && !avgIc.isNaN() && avgIc > 0.0) nopat / avgIc else Double.NaN
 
         // Single-pass over annuals for ROIC 3y, ROE 3y/5y, CashConv 3y, margins, losses, and shares
         val start3 = (nAnn - 3).coerceAtLeast(0)
@@ -226,7 +381,7 @@ object FundamentalMetricsCalculator {
         var prevPeriodEndShares = Double.NaN
         var prevSharePeriod: RawPeriod? = null
         var prevPePeriod: RawPeriod? = null
-        var prevEqForBasis: Double? = null
+        var prevEqForBasis = Double.NaN
         var maxShareJump = 0.0
         var hasShareJump = false
         var hasShareBasisMismatch = false
@@ -278,17 +433,20 @@ object FundamentalMetricsCalculator {
 
             // Split-adjusted shares for symmetric jump (active window), mismatch, & 3y dilution
             val splitFac = if (hasSplits) TtmReconstructor.cumulativeSplitFactorForPeriod(p, splits) else 1.0
-            val peSh = p.periodEndShares?.takeIf { it > 0.0 }
-            val dilSh = p.dilutedShares?.takeIf { it > 0.0 }
+            val peShRaw = p.periodEndShares
+            val peSh = if (peShRaw != null && peShRaw > 0.0) peShRaw else Double.NaN
+            val dilShRaw = p.dilutedShares
+            val dilSh = if (dilShRaw != null && dilShRaw > 0.0) dilShRaw else Double.NaN
             val inShareWindow = i >= shareCheckStart
-            val currEq = p.shareholdersEquity?.takeIf { it > 0.0 }
-            if (inShareWindow && peSh != null && dilSh != null) {
+            val currEqRaw = p.shareholdersEquity
+            val currEq = if (currEqRaw != null && currEqRaw > 0.0) currEqRaw else Double.NaN
+            if (inShareWindow && !peSh.isNaN() && !dilSh.isNaN()) {
                 val basisRatio = if (peSh >= dilSh) peSh / dilSh else dilSh / peSh
                 if (basisRatio >= 1.35 && !isLegitimateMaBasisGap(peSh, dilSh, prevEqForBasis, currEq)) {
                     hasShareBasisMismatch = true
                 }
             }
-            if (inShareWindow && peSh != null) {
+            if (inShareWindow && !peSh.isNaN()) {
                 val adjPeSh = peSh * splitFac
                 if (!prevPeriodEndShares.isNaN()) {
                     val ratio = if (adjPeSh >= prevPeriodEndShares) adjPeSh / prevPeriodEndShares else prevPeriodEndShares / adjPeSh
@@ -302,8 +460,8 @@ object FundamentalMetricsCalculator {
                 prevPePeriod = p
             }
 
-            val rawSh = dilSh ?: peSh
-            if (rawSh != null && rawSh > 0.0) {
+            val rawSh = if (!dilSh.isNaN()) dilSh else peSh
+            if (!rawSh.isNaN() && rawSh > 0.0) {
                 val adjSh = rawSh * splitFac
                 if (inShareWindow) {
                     if (!prevShares.isNaN()) {
@@ -324,7 +482,7 @@ object FundamentalMetricsCalculator {
                 lastShare = adjSh
                 lastShareDay = annualDays[i]
             }
-            if (currEq != null) prevEqForBasis = currEq
+            if (!currEq.isNaN()) prevEqForBasis = currEq
 
             // Last 10y margins (for Cyclical normalized EBIT/E)
             if (i >= start10 && p.revenue != null && p.revenue > 0.0) {
@@ -354,7 +512,8 @@ object FundamentalMetricsCalculator {
                     roe3Cnt++
                 }
                 if (p.operatingCashFlow != null && p.capex != null && ni != null) {
-                    val pFcf = p.operatingCashFlow - abs(p.capex) - (p.stockBasedCompensation?.let { abs(it) } ?: 0.0)
+                    val sbcVal = p.stockBasedCompensation
+                    val pFcf = p.operatingCashFlow - abs(p.capex) - (if (sbcVal != null) abs(sbcVal) else 0.0)
                     cc3FcfSum += pFcf
                     cc3NiSum += ni
                     val yrRatio = when {
@@ -366,25 +525,33 @@ object FundamentalMetricsCalculator {
                     cc3Cnt++
                 }
                 if (p.ebit != null) {
-                    val pIcCurr = investedCapital(
-                        p.totalDebt,
-                        p.shareholdersEquity,
-                        p.minorityInterest?.takeIf { m -> m > 0.0 } ?: 0.0,
-                        p.cashAndEquivalents,
+                    val pMinRaw = p.minorityInterest
+                    val pIcCurr = investedCapitalD(
+                        p.totalDebt ?: Double.NaN,
+                        p.shareholdersEquity ?: Double.NaN,
+                        if (pMinRaw != null && pMinRaw > 0.0) pMinRaw else 0.0,
+                        p.cashAndEquivalents ?: Double.NaN,
                     )
-                    if (pIcCurr != null) {
-                        val pTax = effectiveTaxRate(p.taxExpense, p.pretaxIncome, ni)
+                    if (!pIcCurr.isNaN()) {
+                        val pTax = effectiveTaxRateD(
+                            p.taxExpense ?: Double.NaN,
+                            p.pretaxIncome ?: Double.NaN,
+                            ni ?: Double.NaN,
+                        )
                         val pNopat = p.ebit * (1.0 - pTax)
                         val pPrev = if (i > 0) annuals[i - 1] else null
-                        val pIcPrev = pPrev?.let {
-                            investedCapital(
-                                it.totalDebt,
-                                it.shareholdersEquity,
-                                it.minorityInterest?.takeIf { m -> m > 0.0 } ?: 0.0,
-                                it.cashAndEquivalents,
+                        val pIcPrev = if (pPrev != null) {
+                            val ppMinRaw = pPrev.minorityInterest
+                            investedCapitalD(
+                                pPrev.totalDebt ?: Double.NaN,
+                                pPrev.shareholdersEquity ?: Double.NaN,
+                                if (ppMinRaw != null && ppMinRaw > 0.0) ppMinRaw else 0.0,
+                                pPrev.cashAndEquivalents ?: Double.NaN,
                             )
+                        } else {
+                            Double.NaN
                         }
-                        val pAvgIc = if (pIcPrev != null && pIcCurr > 0.0 && pIcPrev > 0.0) {
+                        val pAvgIc = if (!pIcPrev.isNaN() && pIcCurr > 0.0 && pIcPrev > 0.0) {
                             (pIcCurr + pIcPrev) / 2.0
                         } else {
                             pIcCurr
@@ -403,20 +570,20 @@ object FundamentalMetricsCalculator {
         val isCapitalNegativeCompounder = isCapitalNegativeTtm || (capNegAnnualCount >= 2 && roic3Cnt == 0)
         val roic3yAvg = if (roic3Cnt > 0) roic3Sum / roic3Cnt else roic
         val roe3yAvg = if (roe3Cnt > 0) roe3Sum / roe3Cnt else roe
-        val roe5yStdDev = if (roe5Cnt >= 3) stdDevArray(roe5Buf, roe5Cnt) else null
+        val roe5yStdDev = if (roe5Cnt >= 3) stdDevArray(roe5Buf, roe5Cnt) else Double.NaN
 
-        val pbAdjustedByRoe = if (pb != null && roe3yAvg != null && roe3yAvg > 0.0) {
+        val pbAdjustedByRoe = if (!pb.isNaN() && !roe3yAvg.isNaN() && roe3yAvg > 0.0) {
             pb / roe3yAvg
-        } else if (pb != null && roe != null && roe > 0.0) {
+        } else if (!pb.isNaN() && !roe.isNaN() && roe > 0.0) {
             pb / roe
         } else {
-            null
+            Double.NaN
         }
 
-        val cashConversionTtm = if (adjFcf != null && ttm?.netIncome != null && ttm.netIncome > 0.0) {
-            adjFcf / ttm.netIncome
+        val cashConversionTtm = if (!adjFcf.isNaN() && !ttmNi.isNaN() && ttmNi > 0.0) {
+            adjFcf / ttmNi
         } else {
-            null
+            Double.NaN
         }
         val cashConversion3y = if (cc3Cnt > 0) {
             val cumRatio = when {
@@ -436,51 +603,49 @@ object FundamentalMetricsCalculator {
             cashConversionTtm
         }
 
-        val dyTtm = input.snapshot.dividendYieldTtm?.takeIf { it >= 0.0 && it.isFinite() }
-            ?: if (marketCap != null && ttm?.dividendsPaid != null) {
-                abs(ttm.dividendsPaid) / marketCap
-            } else {
-                null
-            }
+        val dySnapRaw = input.snapshot.dividendYieldTtm
+        val dyTtm = if (dySnapRaw != null && dySnapRaw >= 0.0 && dySnapRaw.isFinite()) dySnapRaw
+        else if (!marketCap.isNaN() && !ttmDiv.isNaN()) abs(ttmDiv) / marketCap
+        else Double.NaN
 
-        val robustGrowth = computeRobustGrowthCore(annuals, annualDays, splits, hasSplits, growthWindowYears, scratch)
-        val pegy = computePegy(pe, robustGrowth, dyTtm)
+        val robustGrowth = computeRobustGrowthD(annuals, annualDays, splits, hasSplits, growthWindowYears, scratch)
+        val pegy = computePegyD(pe, robustGrowth, dyTtm)
 
-        val revenueYoY = if (ttm?.revenue != null && prior?.revenue != null && prior.revenue > 0.0) {
-            (ttm.revenue / prior.revenue) - 1.0
+        val revenueYoY = if (!ttmRev.isNaN() && !priorRev.isNaN() && priorRev > 0.0) {
+            (ttmRev / priorRev) - 1.0
         } else {
-            null
+            Double.NaN
         }
-        val earningsYoY = if (ttm?.netIncome != null && prior?.netIncome != null && prior.netIncome > 0.0) {
-            (ttm.netIncome / prior.netIncome) - 1.0
+        val earningsYoY = if (!ttmNi.isNaN() && !priorNi.isNaN() && priorNi > 0.0) {
+            (ttmNi / priorNi) - 1.0
         } else {
-            null
+            Double.NaN
         }
-        val currentOpMargin = if (ttm?.ebit != null && ttm.revenue != null && ttm.revenue > 0.0) {
-            ttm.ebit / ttm.revenue
+        val currentOpMargin = if (!ttmEbit.isNaN() && !ttmRev.isNaN() && ttmRev > 0.0) {
+            ttmEbit / ttmRev
         } else {
-            null
+            Double.NaN
         }
-        val priorOpMargin = if (prior?.ebit != null && prior.revenue != null && prior.revenue > 0.0) {
-            prior.ebit / prior.revenue
+        val priorOpMargin = if (!priorEbit.isNaN() && !priorRev.isNaN() && priorRev > 0.0) {
+            priorEbit / priorRev
         } else {
-            null
+            Double.NaN
         }
-        val marginDeltaYoY = if (currentOpMargin != null && priorOpMargin != null) {
+        val marginDeltaYoY = if (!currentOpMargin.isNaN() && !priorOpMargin.isNaN()) {
             currentOpMargin - priorOpMargin
         } else {
-            null
+            Double.NaN
         }
 
-        val netDebtToEbit = if (debt != null && cash != null && ttm?.ebit != null && ttm.ebit > 0.0) {
-            (debt - cash) / ttm.ebit
+        val netDebtToEbit = if (!debt.isNaN() && !cash.isNaN() && !ttmEbit.isNaN() && ttmEbit > 0.0) {
+            (debt - cash) / ttmEbit
         } else {
-            null
+            Double.NaN
         }
-        val netCashToMarketCap = if (input.assetClass != AssetClass.FINANCIAL && debt != null && cash != null && marketCap != null) {
+        val netCashToMarketCap = if (input.assetClass != AssetClass.FINANCIAL && !debt.isNaN() && !cash.isNaN() && !marketCap.isNaN()) {
             (cash - debt) / marketCap
         } else {
-            null
+            Double.NaN
         }
 
         val shareDilution3y = if (!baseShare3y.isNaN() && !lastShare.isNaN() &&
@@ -490,29 +655,32 @@ object FundamentalMetricsCalculator {
             if (days / 365.25 >= 0.75) {
                 (lastShare / baseShare3y).pow(365.25 / days) - 1.0
             } else {
-                null
+                Double.NaN
             }
         } else {
-            null
+            Double.NaN
         }
         // Also check share jumps between latest annual and newer quarters / snapshot.sharesOutstanding
         val latestAnnEnd = if (nAnn > 0) annuals[nAnn - 1].periodEnd else ""
-        val quarters = series.quarters
+        val quarters = ttmScratch.quartersResult
         for (qi in quarters.indices) {
             val q = quarters[qi]
             if (q.periodEnd <= latestAnnEnd) continue
-            val qFac = TtmReconstructor.cumulativeSplitFactorForPeriod(q, splits)
-            val qPe = q.periodEndShares?.takeIf { it > 0.0 }
-            val qDil = q.dilutedShares?.takeIf { it > 0.0 }
-            val qEq = q.shareholdersEquity?.takeIf { it > 0.0 }
-            if (qPe != null && qDil != null) {
+            val qFac = if (hasSplits) TtmReconstructor.cumulativeSplitFactorForPeriod(q, splits) else 1.0
+            val qPeRaw = q.periodEndShares
+            val qPe = if (qPeRaw != null && qPeRaw > 0.0) qPeRaw else Double.NaN
+            val qDilRaw = q.dilutedShares
+            val qDil = if (qDilRaw != null && qDilRaw > 0.0) qDilRaw else Double.NaN
+            val qEqRaw = q.shareholdersEquity
+            val qEq = if (qEqRaw != null && qEqRaw > 0.0) qEqRaw else Double.NaN
+            if (!qPe.isNaN() && !qDil.isNaN()) {
                 val r = if (qPe >= qDil) qPe / qDil else qDil / qPe
                 if (r >= 1.35 && !isLegitimateMaBasisGap(qPe, qDil, prevEqForBasis, qEq)) {
                     hasShareBasisMismatch = true
                 }
             }
-            val qRaw = qDil ?: qPe
-            if (qRaw != null) {
+            val qRaw = if (!qDil.isNaN()) qDil else qPe
+            if (!qRaw.isNaN()) {
                 val adjQ = qRaw * qFac
                 if (!prevShares.isNaN()) {
                     val r = if (adjQ >= prevShares) adjQ / prevShares else prevShares / adjQ
@@ -525,120 +693,120 @@ object FundamentalMetricsCalculator {
                 prevShares = adjQ
                 prevSharePeriod = q
             }
-            if (qEq != null) prevEqForBasis = qEq
+            if (!qEq.isNaN()) prevEqForBasis = qEq
         }
-        val snapSh = input.snapshot.sharesOutstanding?.takeIf { it > 0.0 && it.isFinite() }
-        if (snapSh != null && !prevShares.isNaN()) {
-            val r = if (snapSh >= prevShares) snapSh / prevShares else prevShares / snapSh
+        val snapShRaw2 = input.snapshot.sharesOutstanding
+        if (snapShRaw2 != null && snapShRaw2 > 0.0 && snapShRaw2.isFinite() && !prevShares.isNaN()) {
+            val r = if (snapShRaw2 >= prevShares) snapShRaw2 / prevShares else prevShares / snapShRaw2
             val jump = r - 1.0
             if (jump > maxShareJump) maxShareJump = jump
             hasShareJump = true
         }
-        if (series.latestPeriodEndShares != null && series.latestDilutedShares != null &&
-            series.latestPeriodEndShares > 0.0 && series.latestDilutedShares > 0.0
-        ) {
-            val a = series.latestPeriodEndShares
-            val b = series.latestDilutedShares
-            val r = if (a >= b) a / b else b / a
-            val prevBalEq = series.priorYearBalance?.shareholdersEquity?.takeIf { it > 0.0 }
-            val latestBalEq = series.latestBalance?.shareholdersEquity?.takeIf { it > 0.0 }
-            if (r >= 1.35 && !isLegitimateMaBasisGap(a, b, prevBalEq, latestBalEq)) {
+        val lPeSh = ttmScratch.latestPeriodEndShares
+        val lDilSh = ttmScratch.latestDilutedShares
+        if (!lPeSh.isNaN() && !lDilSh.isNaN() && lPeSh > 0.0 && lDilSh > 0.0) {
+            val r = if (lPeSh >= lDilSh) lPeSh / lDilSh else lDilSh / lPeSh
+            val pbeRaw = priorBal?.shareholdersEquity
+            val prevBalEq = if (pbeRaw != null && pbeRaw > 0.0) pbeRaw else Double.NaN
+            val lbeRaw = bal?.shareholdersEquity
+            val latestBalEq = if (lbeRaw != null && lbeRaw > 0.0) lbeRaw else Double.NaN
+            if (r >= 1.35 && !isLegitimateMaBasisGap(lPeSh, lDilSh, prevBalEq, latestBalEq)) {
                 hasShareBasisMismatch = true
             }
         }
 
-        val maxConsecutiveShareJump = if (hasShareJump) maxShareJump else null
+        val maxConsecutiveShareJump = if (hasShareJump) maxShareJump else Double.NaN
 
-        val medianOpMargin = medianArray(opMarginBuf, opMarginCnt)
-        val normalizedEbit = if (ttm?.revenue != null && ttm.revenue > 0.0 && medianOpMargin != null && medianOpMargin > 0.0) {
-            ttm.revenue * medianOpMargin
+        val medianOpMargin = medianArrayD(opMarginBuf, opMarginCnt)
+        val normalizedEbit = if (!ttmRev.isNaN() && ttmRev > 0.0 && !medianOpMargin.isNaN() && medianOpMargin > 0.0) {
+            ttmRev * medianOpMargin
         } else {
-            null
+            Double.NaN
         }
-        val evToNormalizedEbit = if (ev != null && ev > 0.0 && normalizedEbit != null && normalizedEbit > 0.0) {
+        val evToNormalizedEbit = if (!ev.isNaN() && ev > 0.0 && !normalizedEbit.isNaN() && normalizedEbit > 0.0) {
             ev / normalizedEbit
         } else {
-            null
+            Double.NaN
         }
 
-        val medianNetMargin = medianArray(netMarginBuf, netMarginCnt)
-        val normalizedNetIncome = if (ttm?.revenue != null && ttm.revenue > 0.0 && medianNetMargin != null && medianNetMargin > 0.0) {
-            ttm.revenue * medianNetMargin
+        val medianNetMargin = medianArrayD(netMarginBuf, netMarginCnt)
+        val normalizedNetIncome = if (!ttmRev.isNaN() && ttmRev > 0.0 && !medianNetMargin.isNaN() && medianNetMargin > 0.0) {
+            ttmRev * medianNetMargin
         } else {
-            null
+            Double.NaN
         }
-        val peNormalized = if (marketCap != null && normalizedNetIncome != null && normalizedNetIncome > 0.0) {
+        val peNormalized = if (!marketCap.isNaN() && !normalizedNetIncome.isNaN() && normalizedNetIncome > 0.0) {
             marketCap / normalizedNetIncome
         } else {
-            null
+            Double.NaN
         }
 
-        val profitConsistencyRatio = if (prof5Cnt > 0) prof5PosCnt.toDouble() / prof5Cnt.toDouble() else null
+        val profitConsistencyRatio = if (prof5Cnt > 0) prof5PosCnt.toDouble() / prof5Cnt.toDouble() else Double.NaN
         val earningsVolatility = if (prof5Cnt >= 3) {
             var absSum = 0.0
             for (k in 0 until prof5Cnt) absSum += abs(prof5Buf[k])
             val meanAbs = absSum / prof5Cnt
-            if (meanAbs > 0.0) stdDevArray(prof5Buf, prof5Cnt) / meanAbs else null
+            if (meanAbs > 0.0) stdDevArray(prof5Buf, prof5Cnt) / meanAbs else Double.NaN
         } else {
-            null
+            Double.NaN
         }
-        val payoutCoherence = computePayoutCoherence(ttm?.dividendsPaid, ttm?.netIncome)
+        val payoutCoherence = computePayoutCoherenceD(ttmDiv, ttmNi)
 
         return ComputedMetrics(
             ticker = input.ticker,
             market = input.market,
             sector = input.sector,
             assetClass = input.assetClass,
-            price = price,
-            effectiveShares = effectiveShares,
-            marketCap = marketCap,
-            enterpriseValue = ev,
-            pe = pe,
-            pb = pb,
-            pbAdjustedByRoe = pbAdjustedByRoe,
-            evToEbit = evToEbit,
-            fcf = fcf,
-            adjFcf = adjFcf,
-            fcfYield = fcfYield,
+            _price = price,
+            _effectiveShares = effectiveShares,
+            _marketCap = marketCap,
+            _enterpriseValue = ev,
+            _pe = pe,
+            _pb = pb,
+            _pbAdjustedByRoe = pbAdjustedByRoe,
+            _evToEbit = evToEbit,
+            _fcf = fcf,
+            _adjFcf = adjFcf,
+            _fcfYield = fcfYield,
             effectiveTaxRate = taxRate,
-            nopat = nopat,
-            investedCapital = avgIc,
-            roic = roic,
-            roic3yAvg = roic3yAvg,
+            _nopat = nopat,
+            _investedCapital = avgIc,
+            _roic = roic,
+            _roic3yAvg = roic3yAvg,
             isCapitalNegativeCompounder = isCapitalNegativeCompounder,
-            roe = roe,
-            roe3yAvg = roe3yAvg,
-            roe5yStdDev = roe5yStdDev,
-            cashConversion = cashConversionTtm,
-            cashConversion3y = cashConversion3y,
-            robustGrowth = robustGrowth,
-            pegy = pegy,
-            dividendYieldTtm = dyTtm,
-            revenueYoY = revenueYoY,
-            earningsYoY = earningsYoY,
-            marginDeltaYoY = marginDeltaYoY,
-            netDebtToEbit = netDebtToEbit,
-            netCashToMarketCap = netCashToMarketCap,
-            shareDilution3y = shareDilution3y,
-            normalizedEbit = normalizedEbit,
-            evToNormalizedEbit = evToNormalizedEbit,
-            peNormalized = peNormalized,
-            profitConsistencyRatio = profitConsistencyRatio,
-            earningsVolatility = earningsVolatility,
-            payoutCoherence = payoutCoherence,
+            _roe = roe,
+            _roe3yAvg = roe3yAvg,
+            _roe5yStdDev = roe5yStdDev,
+            _cashConversion = cashConversionTtm,
+            _cashConversion3y = cashConversion3y,
+            _robustGrowth = robustGrowth,
+            _pegy = pegy,
+            _dividendYieldTtm = dyTtm,
+            _revenueYoY = revenueYoY,
+            _earningsYoY = earningsYoY,
+            _marginDeltaYoY = marginDeltaYoY,
+            _netDebtToEbit = netDebtToEbit,
+            _netCashToMarketCap = netCashToMarketCap,
+            _shareDilution3y = shareDilution3y,
+            _normalizedEbit = normalizedEbit,
+            _evToNormalizedEbit = evToNormalizedEbit,
+            _peNormalized = peNormalized,
+            _profitConsistencyRatio = profitConsistencyRatio,
+            _earningsVolatility = earningsVolatility,
+            _payoutCoherence = payoutCoherence,
             lossYearsInLast5 = lossYearsInLast5,
             validAnnualCount = nAnn,
-            ttmLabel = ttm?.label,
-            ttmNetIncome = ttm?.netIncome,
-            ttmPreviousNetIncome = prior?.netIncome,
-            ttmRevenue = ttm?.revenue,
-            ttmEbit = ttm?.ebit,
-            ttmOcf = ttm?.operatingCashFlow,
-            ttmCapex = ttm?.capex,
-            latestEquity = equity,
-            latestDebt = debt,
-            latestCash = cash,
-            maxConsecutiveShareJump = maxConsecutiveShareJump,
+            ttmLabel = ttmLabel,
+            _ttmNetIncome = ttmNi,
+            _ttmPreviousNetIncome = priorNi,
+            _ttmRevenue = ttmRev,
+            _ttmEbit = ttmEbit,
+            _ttmOcf = ttmOcf,
+            _ttmCapex = ttmCapex,
+            _latestEquity = equity,
+            _latestDebt = debt,
+            _latestCash = cash,
+            _maxConsecutiveShareJump = maxConsecutiveShareJump,
             hasShareBasisMismatch = hasShareBasisMismatch,
             annualNetIncomeHistory = if (histCnt == 0) emptyMap() else CompactIntDoubleMap(histYears, histVals, histCnt),
         )
@@ -648,11 +816,21 @@ object FundamentalMetricsCalculator {
         taxExpense: Double?,
         pretaxIncome: Double?,
         netIncome: Double?,
+    ): Double = effectiveTaxRateD(
+        taxExpense ?: Double.NaN,
+        pretaxIncome ?: Double.NaN,
+        netIncome ?: Double.NaN,
+    )
+
+    private fun effectiveTaxRateD(
+        taxExpense: Double,
+        pretaxIncome: Double,
+        netIncome: Double,
     ): Double {
-        if (taxExpense == null || pretaxIncome == null || pretaxIncome <= 0.0) {
+        if (taxExpense.isNaN() || pretaxIncome.isNaN() || pretaxIncome <= 0.0) {
             return DEFAULT_TAX_RATE
         }
-        val normalizedTax = if (taxExpense < 0.0 && netIncome != null) {
+        val normalizedTax = if (taxExpense < 0.0 && !netIncome.isNaN()) {
             val errIfNegativeMeansExpense = abs((pretaxIncome + taxExpense) - netIncome)
             val errIfNegativeMeansBenefit = abs((pretaxIncome - taxExpense) - netIncome)
             if (errIfNegativeMeansExpense < errIfNegativeMeansBenefit) -taxExpense else taxExpense
@@ -662,13 +840,13 @@ object FundamentalMetricsCalculator {
         return (normalizedTax / pretaxIncome).coerceIn(MIN_TAX_RATE, MAX_TAX_RATE)
     }
 
-    private fun investedCapital(
-        debt: Double?,
-        equity: Double?,
+    private fun investedCapitalD(
+        debt: Double,
+        equity: Double,
         minority: Double,
-        cash: Double?,
-    ): Double? {
-        if (debt == null || equity == null || cash == null) return null
+        cash: Double,
+    ): Double {
+        if (debt.isNaN() || equity.isNaN() || cash.isNaN()) return Double.NaN
         return debt + equity + minority - cash
     }
 
@@ -676,25 +854,28 @@ object FundamentalMetricsCalculator {
         annuals: List<RawPeriod>,
         splits: List<SplitEvent>,
         growthWindowYears: Int = 7,
-    ): Double? = computeRobustGrowthCore(
-        annuals = annuals,
-        annualDays = null,
-        splits = splits,
-        hasSplits = splits.isNotEmpty(),
-        growthWindowYears = growthWindowYears,
-        scratch = scratchHolder.get(),
-    )
+    ): Double? {
+        val g = computeRobustGrowthD(
+            annuals = annuals,
+            annualDays = null,
+            splits = splits,
+            hasSplits = splits.isNotEmpty(),
+            growthWindowYears = growthWindowYears,
+            scratch = scratchHolder.get(),
+        )
+        return if (g.isNaN()) null else g
+    }
 
-    private fun computeRobustGrowthCore(
+    private fun computeRobustGrowthD(
         annuals: List<RawPeriod>,
         annualDays: LongArray?,
         splits: List<SplitEvent>,
         hasSplits: Boolean,
         growthWindowYears: Int,
         scratch: MetricsScratch,
-    ): Double? {
+    ): Double {
         val total = annuals.size
-        if (total < 3) return null
+        if (total < 3) return Double.NaN
         val win = growthWindowYears.coerceIn(3, 10)
         val startIdx = (total - win).coerceAtLeast(0)
 
@@ -710,7 +891,7 @@ object FundamentalMetricsCalculator {
             val sh = p.dilutedShares ?: p.periodEndShares
             if (sh != null && sh > 0.0) shareBearingCount++
         }
-        if (niCount < 3) return null
+        if (niCount < 3) return Double.NaN
         val useEpsMode = shareBearingCount >= 3
 
         val xs = scratch.xs
@@ -773,20 +954,25 @@ object FundamentalMetricsCalculator {
                 yoyBuf[yoyCnt++] = ((allSeries[k] / prev) - 1.0).coerceIn(-0.60, 1.00)
             }
         }
-        return medianArray(yoyBuf, yoyCnt)
+        return medianArrayD(yoyBuf, yoyCnt)
     }
 
     fun computePegy(pe: Double?, robustGrowth: Double?, dyTtm: Double?): Double? {
-        if (pe == null || pe <= 0.0 || robustGrowth == null) return null
+        val v = computePegyD(pe ?: Double.NaN, robustGrowth ?: Double.NaN, dyTtm ?: Double.NaN)
+        return if (v.isNaN()) null else v
+    }
+
+    private fun computePegyD(pe: Double, robustGrowth: Double, dyTtm: Double): Double {
+        if (pe.isNaN() || pe <= 0.0 || robustGrowth.isNaN()) return Double.NaN
         val cappedGrowth = robustGrowth.coerceIn(0.0, PEGY_GROWTH_CAP)
-        val cappedDy = (dyTtm ?: 0.0).coerceIn(0.0, PEGY_DY_CAP)
+        val cappedDy = (if (dyTtm.isNaN()) 0.0 else dyTtm).coerceIn(0.0, PEGY_DY_CAP)
         val denomPct = (cappedGrowth + cappedDy) * 100.0
-        if (denomPct < 1.0) return null
+        if (denomPct < 1.0) return Double.NaN
         return pe / denomPct
     }
 
-    private fun computePayoutCoherence(dividendsPaid: Double?, netIncome: Double?): Double? {
-        if (dividendsPaid == null || netIncome == null || netIncome <= 0.0) return null
+    private fun computePayoutCoherenceD(dividendsPaid: Double, netIncome: Double): Double {
+        if (dividendsPaid.isNaN() || netIncome.isNaN() || netIncome <= 0.0) return Double.NaN
         val payout = abs(dividendsPaid) / netIncome
         return when {
             payout in 0.25..0.65 -> 0.0
@@ -795,8 +981,8 @@ object FundamentalMetricsCalculator {
         }
     }
 
-    private fun medianArray(buf: DoubleArray, count: Int): Double? {
-        if (count == 0) return null
+    private fun medianArrayD(buf: DoubleArray, count: Int): Double {
+        if (count == 0) return Double.NaN
         if (count == 1) return buf[0]
         Arrays.sort(buf, 0, count)
         val mid = count ushr 1
@@ -846,13 +1032,13 @@ object FundamentalMetricsCalculator {
     private fun isLegitimateMaBasisGap(
         periodEndShares: Double,
         dilutedShares: Double,
-        prevEq: Double?,
-        currEq: Double?,
+        prevEq: Double,
+        currEq: Double,
     ): Boolean {
         if (periodEndShares <= dilutedShares) return false
         val ratio = periodEndShares / dilutedShares
         if (ratio > 2.10) return false
-        if (prevEq == null || currEq == null || prevEq <= 0.0 || currEq <= 0.0) return false
+        if (prevEq.isNaN() || currEq.isNaN() || prevEq <= 0.0 || currEq <= 0.0) return false
         val eqRatio = currEq / prevEq
         return eqRatio >= 1.25 && eqRatio >= 0.72 * ratio
     }
@@ -860,7 +1046,7 @@ object FundamentalMetricsCalculator {
     private val EMPTY_INT_ARRAY = IntArray(0)
     private val EMPTY_DOUBLE_ARRAY = DoubleArray(0)
 
-    private class MetricsScratch {
+    internal class MetricsScratch {
         val ttmScratch = TtmReconstructor.ReconstructScratch()
         val roe5Buf = DoubleArray(5)
         val prof5Buf = DoubleArray(5)

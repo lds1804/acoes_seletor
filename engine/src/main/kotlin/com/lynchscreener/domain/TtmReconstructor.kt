@@ -95,9 +95,78 @@ object TtmReconstructor {
         val rawQuarters = ArrayList<RawPeriod>(16)
         var annualEpochDays = LongArray(16)
 
+        var quartersResult: List<RawPeriod> = emptyList()
+        var latestBalance: RawPeriod? = null
+        var priorYearBalance: RawPeriod? = null
+        var latestPeriodEndShares: Double = Double.NaN
+        var latestDilutedShares: Double = Double.NaN
+
+        var hasCurr: Boolean = false
+        var currPeriodEnd: String = ""
+        var currLabel: String = ""
+        var currIsQuarterly: Boolean = false
+        var currRevenue: Double = Double.NaN
+        var currEbit: Double = Double.NaN
+        var currNetIncome: Double = Double.NaN
+        var currOcf: Double = Double.NaN
+        var currCapex: Double = Double.NaN
+        var currSbc: Double = Double.NaN
+        var currDividends: Double = Double.NaN
+        var currTax: Double = Double.NaN
+        var currPretax: Double = Double.NaN
+        var currDilutedShares: Double = Double.NaN
+
+        var hasPrior: Boolean = false
+        var priorPeriodEnd: String = ""
+        var priorLabel: String = ""
+        var priorIsQuarterly: Boolean = false
+        var priorRevenue: Double = Double.NaN
+        var priorEbit: Double = Double.NaN
+        var priorNetIncome: Double = Double.NaN
+        var priorOcf: Double = Double.NaN
+        var priorCapex: Double = Double.NaN
+        var priorSbc: Double = Double.NaN
+        var priorDividends: Double = Double.NaN
+        var priorTax: Double = Double.NaN
+        var priorPretax: Double = Double.NaN
+        var priorDilutedShares: Double = Double.NaN
+
         fun clear() {
             annuals.clear()
             rawQuarters.clear()
+            quartersResult = emptyList()
+            latestBalance = null
+            priorYearBalance = null
+            latestPeriodEndShares = Double.NaN
+            latestDilutedShares = Double.NaN
+            hasCurr = false
+            currPeriodEnd = ""
+            currLabel = ""
+            currIsQuarterly = false
+            currRevenue = Double.NaN
+            currEbit = Double.NaN
+            currNetIncome = Double.NaN
+            currOcf = Double.NaN
+            currCapex = Double.NaN
+            currSbc = Double.NaN
+            currDividends = Double.NaN
+            currTax = Double.NaN
+            currPretax = Double.NaN
+            currDilutedShares = Double.NaN
+            hasPrior = false
+            priorPeriodEnd = ""
+            priorLabel = ""
+            priorIsQuarterly = false
+            priorRevenue = Double.NaN
+            priorEbit = Double.NaN
+            priorNetIncome = Double.NaN
+            priorOcf = Double.NaN
+            priorCapex = Double.NaN
+            priorSbc = Double.NaN
+            priorDividends = Double.NaN
+            priorTax = Double.NaN
+            priorPretax = Double.NaN
+            priorDilutedShares = Double.NaN
         }
 
         fun ensureAnnualDaysCapacity(size: Int) {
@@ -105,53 +174,70 @@ object TtmReconstructor {
                 annualEpochDays = LongArray(maxOf(size, annualEpochDays.size * 2))
             }
         }
+
+        fun toReconstructedSeries(): ReconstructedSeries = ReconstructedSeries(
+            annuals = annuals,
+            quarters = quartersResult,
+            currentTtm = if (hasCurr) TtmWindow(
+                periodEnd = currPeriodEnd,
+                label = currLabel,
+                isQuarterly = currIsQuarterly,
+                revenue = if (currRevenue.isNaN()) null else currRevenue,
+                ebit = if (currEbit.isNaN()) null else currEbit,
+                netIncome = if (currNetIncome.isNaN()) null else currNetIncome,
+                operatingCashFlow = if (currOcf.isNaN()) null else currOcf,
+                capex = if (currCapex.isNaN()) null else currCapex,
+                stockBasedCompensation = if (currSbc.isNaN()) null else currSbc,
+                dividendsPaid = if (currDividends.isNaN()) null else currDividends,
+                taxExpense = if (currTax.isNaN()) null else currTax,
+                pretaxIncome = if (currPretax.isNaN()) null else currPretax,
+                dilutedShares = if (currDilutedShares.isNaN()) null else currDilutedShares,
+            ) else null,
+            priorTtm = if (hasPrior) TtmWindow(
+                periodEnd = priorPeriodEnd,
+                label = priorLabel,
+                isQuarterly = priorIsQuarterly,
+                revenue = if (priorRevenue.isNaN()) null else priorRevenue,
+                ebit = if (priorEbit.isNaN()) null else priorEbit,
+                netIncome = if (priorNetIncome.isNaN()) null else priorNetIncome,
+                operatingCashFlow = if (priorOcf.isNaN()) null else priorOcf,
+                capex = if (priorCapex.isNaN()) null else priorCapex,
+                stockBasedCompensation = if (priorSbc.isNaN()) null else priorSbc,
+                dividendsPaid = if (priorDividends.isNaN()) null else priorDividends,
+                taxExpense = if (priorTax.isNaN()) null else priorTax,
+                pretaxIncome = if (priorPretax.isNaN()) null else priorPretax,
+                dilutedShares = if (priorDilutedShares.isNaN()) null else priorDilutedShares,
+            ) else null,
+            latestBalance = latestBalance,
+            priorYearBalance = priorYearBalance,
+            latestPeriodEndShares = if (latestPeriodEndShares.isNaN()) null else latestPeriodEndShares,
+            latestDilutedShares = if (latestDilutedShares.isNaN()) null else latestDilutedShares,
+        )
     }
 
     fun reconstruct(
         rawPeriods: List<RawPeriod>,
         splits: List<SplitEvent> = emptyList(),
         asOfDate: String? = null,
-    ): ReconstructedSeries = reconstructCore(rawPeriods, splits, asOfDate, scratch = null)
+    ): ReconstructedSeries {
+        val scratch = ReconstructScratch()
+        reconstructInto(rawPeriods, splits, asOfDate, scratch)
+        return scratch.toReconstructedSeries()
+    }
 
     internal fun reconstructInto(
         rawPeriods: List<RawPeriod>,
         splits: List<SplitEvent>,
         asOfDate: String?,
         scratch: ReconstructScratch,
-    ): ReconstructedSeries = reconstructCore(rawPeriods, splits, asOfDate, scratch = scratch)
-
-    private fun reconstructCore(
-        rawPeriods: List<RawPeriod>,
-        splits: List<SplitEvent>,
-        asOfDate: String?,
-        scratch: ReconstructScratch?,
-    ): ReconstructedSeries {
-        if (rawPeriods.isEmpty()) {
-            scratch?.clear()
-            return ReconstructedSeries(
-                annuals = emptyList(),
-                quarters = emptyList(),
-                currentTtm = null,
-                priorTtm = null,
-                latestBalance = null,
-                priorYearBalance = null,
-                latestPeriodEndShares = null,
-                latestDilutedShares = null,
-            )
-        }
+    ) {
+        scratch.clear()
+        if (rawPeriods.isEmpty()) return
 
         val hasCutoff = !asOfDate.isNullOrBlank()
         val hasSplits = splits.isNotEmpty()
-        val annuals: ArrayList<RawPeriod>
-        var rawQuarters: ArrayList<RawPeriod>?
-        if (scratch != null) {
-            scratch.clear()
-            annuals = scratch.annuals
-            rawQuarters = scratch.rawQuarters
-        } else {
-            annuals = ArrayList(8)
-            rawQuarters = null
-        }
+        val annuals = scratch.annuals
+        val rawQuarters = scratch.rawQuarters
 
         // Single-pass filter + in-place dedup (keeps newest filingDate per (periodEnd, periodType))
         for (i in rawPeriods.indices) {
@@ -165,18 +251,17 @@ object TtmReconstructor {
             } else {
                 val endDay = isoToEpochDayOrMin(p.periodEnd)
                 if (isValidQuarterDuration(p, endDay)) {
-                    val rq = rawQuarters ?: ArrayList<RawPeriod>(8).also { rawQuarters = it }
-                    insertDedupSorted(rq, p)
+                    insertDedupSorted(rawQuarters, p)
                 }
             }
         }
 
-        val rqList: List<RawPeriod> = if (rawQuarters == null || rawQuarters!!.isEmpty()) emptyList() else rawQuarters!!
-        val quarters = if (rqList.size >= 3 && annuals.isNotEmpty()) {
-            synthesizeMissingQ4s(annuals, rqList)
+        val quarters: List<RawPeriod> = if (rawQuarters.isEmpty()) emptyList() else if (rawQuarters.size >= 3 && annuals.isNotEmpty()) {
+            synthesizeMissingQ4s(annuals, rawQuarters)
         } else {
-            rqList
+            rawQuarters
         }
+        scratch.quartersResult = quarters
 
         val nAnn = annuals.size
         val latestAnnual = if (nAnn > 0) annuals[nAnn - 1] else null
@@ -184,26 +269,22 @@ object TtmReconstructor {
         val useQuarterlyCurrent = latest4QStart >= 0 &&
             (latestAnnual == null || quarters[quarters.size - 1].periodEnd > latestAnnual.periodEnd)
 
-        val currentTtm: TtmWindow?
-        val priorTtm: TtmWindow?
-
         if (useQuarterlyCurrent) {
-            currentTtm = sumQuarters(quarters, latest4QStart, splits, fallbackAnnual = latestAnnual)
+            fillQuartersInto(quarters, latest4QStart, splits, fallbackAnnual = latestAnnual, scratch = scratch, isCurr = true)
             val prior4QStart = findContiguous4QStart(quarters, quarters.size - 4)
-            priorTtm = when {
-                prior4QStart >= 0 -> sumQuarters(quarters, prior4QStart, splits, fallbackAnnual = null)
-                latestAnnual != null -> {
-                    val gap = daysBetweenOrMin(latestAnnual.periodEnd, currentTtm.periodEnd)
-                    if (gap in 330L..400L) annualToWindow(latestAnnual, splits, hasSplits) else null
+            if (prior4QStart >= 0) {
+                fillQuartersInto(quarters, prior4QStart, splits, fallbackAnnual = null, scratch = scratch, isCurr = false)
+            } else if (latestAnnual != null) {
+                val gap = daysBetweenOrMin(latestAnnual.periodEnd, scratch.currPeriodEnd)
+                if (gap in 330L..400L) {
+                    fillAnnualInto(latestAnnual, splits, hasSplits, scratch, isCurr = false)
                 }
-                else -> null
             }
         } else if (latestAnnual != null) {
-            currentTtm = annualToWindow(latestAnnual, splits, hasSplits)
-            priorTtm = if (nAnn >= 2) annualToWindow(annuals[nAnn - 2], splits, hasSplits) else null
-        } else {
-            currentTtm = null
-            priorTtm = null
+            fillAnnualInto(latestAnnual, splits, hasSplits, scratch, isCurr = true)
+            if (nAnn >= 2) {
+                fillAnnualInto(annuals[nAnn - 2], splits, hasSplits, scratch, isCurr = false)
+            }
         }
 
         // Reverse scan over sorted annuals stops immediately on newest valid balance/shares (typically 1 step)
@@ -216,7 +297,7 @@ object TtmReconstructor {
             val p = annuals[i]
             if (latestBalance == null && (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null)) {
                 latestBalance = p
-                latestBalanceDay = if (scratch != null) scratch.annualEpochDays[i] else isoToEpochDayOrMin(p.periodEnd)
+                latestBalanceDay = scratch.annualEpochDays[i]
             }
             if (latestSharePeriod == null && p.periodEndShares != null && p.periodEndShares > 0.0) {
                 latestSharePeriod = p
@@ -226,9 +307,9 @@ object TtmReconstructor {
             }
             if (latestBalance != null && latestSharePeriod != null && latestDilutedPeriod != null) break
         }
-        if (rqList.isNotEmpty()) {
-            for (i in rqList.indices) {
-                val p = rqList[i]
+        if (rawQuarters.isNotEmpty()) {
+            for (i in rawQuarters.indices) {
+                val p = rawQuarters[i]
                 if (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null) {
                     if (latestBalance == null || p.periodEnd >= latestBalance.periodEnd) {
                         latestBalance = p
@@ -248,27 +329,17 @@ object TtmReconstructor {
             }
         }
 
-        val priorYearBalance = findBalanceOneYearPrior(annuals, scratch?.annualEpochDays, rqList, latestBalance, latestBalanceDay)
+        scratch.latestBalance = latestBalance
+        scratch.priorYearBalance = findBalanceOneYearPrior(annuals, scratch.annualEpochDays, rawQuarters, latestBalance, latestBalanceDay)
 
-        val latestPeriodEndShares = latestSharePeriod?.let {
-            val sh = it.periodEndShares!!
-            if (hasSplits) sh * cumulativeSplitFactorForPeriod(it, splits) else sh
-        }
-        val latestDilutedShares = latestDilutedPeriod?.let {
-            val sh = it.dilutedShares!!
-            if (hasSplits) sh * cumulativeSplitFactorForPeriod(it, splits) else sh
-        }
-
-        return ReconstructedSeries(
-            annuals = annuals,
-            quarters = quarters,
-            currentTtm = currentTtm,
-            priorTtm = priorTtm,
-            latestBalance = latestBalance,
-            priorYearBalance = priorYearBalance,
-            latestPeriodEndShares = latestPeriodEndShares,
-            latestDilutedShares = latestDilutedShares,
-        )
+        scratch.latestPeriodEndShares = if (latestSharePeriod != null) {
+            val sh = latestSharePeriod.periodEndShares!!
+            if (hasSplits) sh * cumulativeSplitFactorForPeriod(latestSharePeriod, splits) else sh
+        } else Double.NaN
+        scratch.latestDilutedShares = if (latestDilutedPeriod != null) {
+            val sh = latestDilutedPeriod.dilutedShares!!
+            if (hasSplits) sh * cumulativeSplitFactorForPeriod(latestDilutedPeriod, splits) else sh
+        } else Double.NaN
     }
 
     /** Maintains ascending `periodEnd` order and parallel `annualEpochDays` array when scratch is provided. */
@@ -288,6 +359,22 @@ object TtmReconstructor {
             return
         }
         val last = target[n - 1]
+        val lastDay = if (scratch != null) scratch.annualEpochDays[n - 1] else Long.MIN_VALUE
+        if (endDay != Long.MIN_VALUE && lastDay != Long.MIN_VALUE) {
+            if (endDay > lastDay) {
+                target.add(p)
+                scratch!!.ensureAnnualDaysCapacity(n + 1)
+                scratch.annualEpochDays[n] = endDay
+                return
+            }
+            if (endDay == lastDay && p.periodEnd == last.periodEnd) {
+                if (p.filingDate >= last.filingDate) {
+                    target[n - 1] = p
+                    scratch!!.annualEpochDays[n - 1] = endDay
+                }
+                return
+            }
+        }
         val cmpLast = p.periodEnd.compareTo(last.periodEnd)
         if (cmpLast > 0) {
             target.add(p)
@@ -463,12 +550,14 @@ object TtmReconstructor {
         return start
     }
 
-    private fun sumQuarters(
+    private fun fillQuartersInto(
         quarters: List<RawPeriod>,
         start: Int,
         splits: List<SplitEvent>,
         fallbackAnnual: RawPeriod?,
-    ): TtmWindow {
+        scratch: ReconstructScratch,
+        isCurr: Boolean,
+    ) {
         val q0 = quarters[start]
         val q1 = quarters[start + 1]
         val q2 = quarters[start + 2]
@@ -490,33 +579,30 @@ object TtmReconstructor {
             }
         }
 
-        return TtmWindow(
-            periodEnd = end,
-            label = quarterLabel(end),
-            isQuarterly = true,
-            revenue = sum4(q0.revenue, q1.revenue, q2.revenue, q3.revenue, null, false),
-            ebit = sum4(q0.ebit, q1.ebit, q2.ebit, q3.ebit, null, false),
-            netIncome = sum4(q0.netIncome, q1.netIncome, q2.netIncome, q3.netIncome, null, false),
-            operatingCashFlow = sum4(q0.operatingCashFlow, q1.operatingCashFlow, q2.operatingCashFlow, q3.operatingCashFlow, fallbackAnnual?.operatingCashFlow, canFallback),
-            capex = sum4(q0.capex, q1.capex, q2.capex, q3.capex, fallbackAnnual?.capex, canFallback),
-            stockBasedCompensation = sum4Sbc(q0.stockBasedCompensation, q1.stockBasedCompensation, q2.stockBasedCompensation, q3.stockBasedCompensation, fallbackAnnual?.stockBasedCompensation, canFallback),
-            dividendsPaid = sum4(q0.dividendsPaid, q1.dividendsPaid, q2.dividendsPaid, q3.dividendsPaid, fallbackAnnual?.dividendsPaid, canFallback),
-            taxExpense = sum4(q0.taxExpense, q1.taxExpense, q2.taxExpense, q3.taxExpense, fallbackAnnual?.taxExpense, canFallback),
-            pretaxIncome = sum4(q0.pretaxIncome, q1.pretaxIncome, q2.pretaxIncome, q3.pretaxIncome, fallbackAnnual?.pretaxIncome, canFallback),
-            dilutedShares = if (shCnt > 0) shSum / shCnt else null,
-        )
+        val lbl = quarterLabel(end)
+        val rev = sum4D(q0.revenue, q1.revenue, q2.revenue, q3.revenue, null, false)
+        val eb = sum4D(q0.ebit, q1.ebit, q2.ebit, q3.ebit, null, false)
+        val ni = sum4D(q0.netIncome, q1.netIncome, q2.netIncome, q3.netIncome, null, false)
+        val ocf = sum4D(q0.operatingCashFlow, q1.operatingCashFlow, q2.operatingCashFlow, q3.operatingCashFlow, fallbackAnnual?.operatingCashFlow, canFallback)
+        val cpx = sum4D(q0.capex, q1.capex, q2.capex, q3.capex, fallbackAnnual?.capex, canFallback)
+        val sbc = sum4SbcD(q0.stockBasedCompensation, q1.stockBasedCompensation, q2.stockBasedCompensation, q3.stockBasedCompensation, fallbackAnnual?.stockBasedCompensation, canFallback)
+        val div = sum4D(q0.dividendsPaid, q1.dividendsPaid, q2.dividendsPaid, q3.dividendsPaid, fallbackAnnual?.dividendsPaid, canFallback)
+        val tax = sum4D(q0.taxExpense, q1.taxExpense, q2.taxExpense, q3.taxExpense, fallbackAnnual?.taxExpense, canFallback)
+        val pre = sum4D(q0.pretaxIncome, q1.pretaxIncome, q2.pretaxIncome, q3.pretaxIncome, fallbackAnnual?.pretaxIncome, canFallback)
+        val dil = if (shCnt > 0) shSum / shCnt else Double.NaN
+        setScratchWindow(scratch, isCurr, end, lbl, true, rev, eb, ni, ocf, cpx, sbc, div, tax, pre, dil)
     }
 
-    private fun sum4(a: Double?, b: Double?, c: Double?, d: Double?, fb: Double?, canFallback: Boolean): Double? =
+    private fun sum4D(a: Double?, b: Double?, c: Double?, d: Double?, fb: Double?, canFallback: Boolean): Double =
         if (a != null && b != null && c != null && d != null) a + b + c + d
-        else if (canFallback) fb else null
+        else if (canFallback && fb != null) fb else Double.NaN
 
     /**
      * Sums quarterly SBC with proportional annualization when 3/4 quarters are reported
      * (prevents a single missing SEC YTD fact from silently zeroing TTM SBC to 0.0),
      * falling back to the latest FY SBC if available.
      */
-    private fun sum4Sbc(a: Double?, b: Double?, c: Double?, d: Double?, fb: Double?, canFallback: Boolean): Double? {
+    private fun sum4SbcD(a: Double?, b: Double?, c: Double?, d: Double?, fb: Double?, canFallback: Boolean): Double {
         var sum = 0.0
         var cnt = 0
         if (a != null) { sum += a; cnt++ }
@@ -528,28 +614,88 @@ object TtmReconstructor {
             canFallback && fb != null -> fb
             cnt == 3 -> sum * (4.0 / 3.0)
             fb != null -> fb
-            else -> null
+            else -> Double.NaN
         }
     }
 
-    private fun annualToWindow(p: RawPeriod, splits: List<SplitEvent>, hasSplits: Boolean = splits.isNotEmpty()): TtmWindow {
-        val adjDiluted = p.dilutedShares?.takeIf { it > 0.0 }
-            ?.let { if (hasSplits) it * cumulativeSplitFactorForPeriod(p, splits) else it }
-        return TtmWindow(
+    private fun fillAnnualInto(
+        p: RawPeriod,
+        splits: List<SplitEvent>,
+        hasSplits: Boolean,
+        scratch: ReconstructScratch,
+        isCurr: Boolean,
+    ) {
+        val sh = p.dilutedShares
+        val adjDiluted = if (sh != null && sh > 0.0) {
+            if (hasSplits) sh * cumulativeSplitFactorForPeriod(p, splits) else sh
+        } else Double.NaN
+        setScratchWindow(
+            scratch = scratch,
+            isCurr = isCurr,
             periodEnd = p.periodEnd,
             label = fyLabel(p.periodEnd),
             isQuarterly = false,
-            revenue = p.revenue,
-            ebit = p.ebit,
-            netIncome = p.netIncome,
-            operatingCashFlow = p.operatingCashFlow,
-            capex = p.capex,
-            stockBasedCompensation = p.stockBasedCompensation,
-            dividendsPaid = p.dividendsPaid,
-            taxExpense = p.taxExpense,
-            pretaxIncome = p.pretaxIncome,
+            revenue = p.revenue ?: Double.NaN,
+            ebit = p.ebit ?: Double.NaN,
+            netIncome = p.netIncome ?: Double.NaN,
+            ocf = p.operatingCashFlow ?: Double.NaN,
+            capex = p.capex ?: Double.NaN,
+            sbc = p.stockBasedCompensation ?: Double.NaN,
+            dividends = p.dividendsPaid ?: Double.NaN,
+            tax = p.taxExpense ?: Double.NaN,
+            pretax = p.pretaxIncome ?: Double.NaN,
             dilutedShares = adjDiluted,
         )
+    }
+
+    private fun setScratchWindow(
+        scratch: ReconstructScratch,
+        isCurr: Boolean,
+        periodEnd: String,
+        label: String,
+        isQuarterly: Boolean,
+        revenue: Double,
+        ebit: Double,
+        netIncome: Double,
+        ocf: Double,
+        capex: Double,
+        sbc: Double,
+        dividends: Double,
+        tax: Double,
+        pretax: Double,
+        dilutedShares: Double,
+    ) {
+        if (isCurr) {
+            scratch.hasCurr = true
+            scratch.currPeriodEnd = periodEnd
+            scratch.currLabel = label
+            scratch.currIsQuarterly = isQuarterly
+            scratch.currRevenue = revenue
+            scratch.currEbit = ebit
+            scratch.currNetIncome = netIncome
+            scratch.currOcf = ocf
+            scratch.currCapex = capex
+            scratch.currSbc = sbc
+            scratch.currDividends = dividends
+            scratch.currTax = tax
+            scratch.currPretax = pretax
+            scratch.currDilutedShares = dilutedShares
+        } else {
+            scratch.hasPrior = true
+            scratch.priorPeriodEnd = periodEnd
+            scratch.priorLabel = label
+            scratch.priorIsQuarterly = isQuarterly
+            scratch.priorRevenue = revenue
+            scratch.priorEbit = ebit
+            scratch.priorNetIncome = netIncome
+            scratch.priorOcf = ocf
+            scratch.priorCapex = capex
+            scratch.priorSbc = sbc
+            scratch.priorDividends = dividends
+            scratch.priorTax = tax
+            scratch.priorPretax = pretax
+            scratch.priorDilutedShares = dilutedShares
+        }
     }
 
     private fun findBalanceOneYearPrior(

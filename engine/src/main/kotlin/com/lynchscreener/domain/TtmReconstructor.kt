@@ -110,7 +110,7 @@ object TtmReconstructor {
 
         val hasCutoff = !asOfDate.isNullOrBlank()
         val annuals = ArrayList<RawPeriod>(8)
-        val rawQuarters = ArrayList<RawPeriod>(8)
+        var rawQuarters: ArrayList<RawPeriod>? = null
 
         // Single-pass filter + in-place dedup (keeps newest filingDate per (periodEnd, periodType))
         for (i in rawPeriods.indices) {
@@ -119,14 +119,18 @@ object TtmReconstructor {
             if (p.periodType == PeriodType.ANNUAL) {
                 if (isValidAnnualDuration(p)) insertDedupSorted(annuals, p)
             } else {
-                if (isValidQuarterDuration(p)) insertDedupSorted(rawQuarters, p)
+                if (isValidQuarterDuration(p)) {
+                    val rq = rawQuarters ?: ArrayList<RawPeriod>(8).also { rawQuarters = it }
+                    insertDedupSorted(rq, p)
+                }
             }
         }
 
-        val quarters = if (rawQuarters.size >= 3 && annuals.isNotEmpty()) {
-            synthesizeMissingQ4s(annuals, rawQuarters)
+        val rqList: List<RawPeriod> = rawQuarters ?: emptyList()
+        val quarters = if (rqList.size >= 3 && annuals.isNotEmpty()) {
+            synthesizeMissingQ4s(annuals, rqList)
         } else {
-            rawQuarters
+            rqList
         }
 
         val latestAnnual = if (annuals.isNotEmpty()) annuals[annuals.size - 1] else null
@@ -179,8 +183,8 @@ object TtmReconstructor {
                 }
             }
         }
-        for (i in rawQuarters.indices) {
-            val p = rawQuarters[i]
+        for (i in rqList.indices) {
+            val p = rqList[i]
             if (p.shareholdersEquity != null || p.totalDebt != null || p.cashAndEquivalents != null) {
                 if (latestBalance == null || p.periodEnd >= latestBalance.periodEnd) {
                     latestBalance = p
@@ -198,7 +202,7 @@ object TtmReconstructor {
             }
         }
 
-        val priorYearBalance = findBalanceOneYearPrior(annuals, rawQuarters, latestBalance)
+        val priorYearBalance = findBalanceOneYearPrior(annuals, rqList, latestBalance)
 
         val latestPeriodEndShares = latestSharePeriod?.let {
             it.periodEndShares!! * cumulativeSplitFactorForPeriod(it, splits)
@@ -388,7 +392,7 @@ object TtmReconstructor {
             netIncome = sum4(q0.netIncome, q1.netIncome, q2.netIncome, q3.netIncome, null, false),
             operatingCashFlow = sum4(q0.operatingCashFlow, q1.operatingCashFlow, q2.operatingCashFlow, q3.operatingCashFlow, fallbackAnnual?.operatingCashFlow, canFallback),
             capex = sum4(q0.capex, q1.capex, q2.capex, q3.capex, fallbackAnnual?.capex, canFallback),
-            stockBasedCompensation = sum4(q0.stockBasedCompensation, q1.stockBasedCompensation, q2.stockBasedCompensation, q3.stockBasedCompensation, fallbackAnnual?.stockBasedCompensation, canFallback),
+            stockBasedCompensation = sum4Sbc(q0.stockBasedCompensation, q1.stockBasedCompensation, q2.stockBasedCompensation, q3.stockBasedCompensation, fallbackAnnual?.stockBasedCompensation, canFallback),
             dividendsPaid = sum4(q0.dividendsPaid, q1.dividendsPaid, q2.dividendsPaid, q3.dividendsPaid, fallbackAnnual?.dividendsPaid, canFallback),
             taxExpense = sum4(q0.taxExpense, q1.taxExpense, q2.taxExpense, q3.taxExpense, fallbackAnnual?.taxExpense, canFallback),
             pretaxIncome = sum4(q0.pretaxIncome, q1.pretaxIncome, q2.pretaxIncome, q3.pretaxIncome, fallbackAnnual?.pretaxIncome, canFallback),
@@ -399,6 +403,27 @@ object TtmReconstructor {
     private fun sum4(a: Double?, b: Double?, c: Double?, d: Double?, fb: Double?, canFallback: Boolean): Double? =
         if (a != null && b != null && c != null && d != null) a + b + c + d
         else if (canFallback) fb else null
+
+    /**
+     * Sums quarterly SBC with proportional annualization when 3/4 quarters are reported
+     * (prevents a single missing SEC YTD fact from silently zeroing TTM SBC to 0.0),
+     * falling back to the latest FY SBC if available.
+     */
+    private fun sum4Sbc(a: Double?, b: Double?, c: Double?, d: Double?, fb: Double?, canFallback: Boolean): Double? {
+        var sum = 0.0
+        var cnt = 0
+        if (a != null) { sum += a; cnt++ }
+        if (b != null) { sum += b; cnt++ }
+        if (c != null) { sum += c; cnt++ }
+        if (d != null) { sum += d; cnt++ }
+        return when {
+            cnt == 4 -> sum
+            canFallback && fb != null -> fb
+            cnt == 3 -> sum * (4.0 / 3.0)
+            fb != null -> fb
+            else -> null
+        }
+    }
 
     private fun annualToWindow(p: RawPeriod, splits: List<SplitEvent>): TtmWindow {
         val adjDiluted = p.dilutedShares?.takeIf { it > 0.0 }

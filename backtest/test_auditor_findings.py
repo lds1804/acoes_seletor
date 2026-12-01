@@ -715,3 +715,197 @@ def test_audit3_05_value_traps_and_negative_cash_conversion_enter_br_top20() -> 
         f"BR Investable Top 20 contains {len(neg_cc)} negative cash-conversion picks: {neg_cc}"
     )
 
+
+
+# =============================================================================
+# Hostile Audit Round 4 — HEAD 0e9a7f4 (post e26cc6e..0e9a7f4)
+# Every test below asserts the CORRECT invariant and is designed to FAIL on HEAD.
+# =============================================================================
+
+import functools
+
+
+def _ann(y, ni=50.0, ocf=60.0, ebit=100.0, capex=-10.0, debt=100.0, cash=10.0, eq=200.0, rev=1000.0, sbc=None):
+    p = {
+        "periodEnd": f"{y}-12-31", "periodType": "ANNUAL", "periodStart": f"{y}-01-01",
+        "filingDate": f"{y+1}-03-15", "revenue": rev, "ebit": ebit, "netIncome": ni,
+        "operatingCashFlow": ocf, "capex": capex, "totalDebt": debt, "cashAndEquivalents": cash,
+        "shareholdersEquity": eq, "periodEndShares": 100.0, "dilutedShares": 100.0, "source": "AUDIT4",
+    }
+    if sbc is not None:
+        p["stockBasedCompensation"] = sbc
+    return p
+
+
+def _comp(ticker, periods, ac="NON_FINANCIAL", market="US", price=10.0):
+    return {"ticker": ticker, "market": market, "sector": "Technology", "assetClass": ac,
+            "periods": periods, "snapshot": {"price": price}}
+
+
+@functools.lru_cache(maxsize=1)
+def _full_sim():
+    from simulator import run_full_simulation
+
+    return run_full_simulation()
+
+
+def test_audit4_01_us_pit_row_carries_restated_values_filed_after_its_filing_date() -> None:
+    """MÉDIO (look-ahead de vintage): ADP FY2013 (period_end 2013-06-30) stamped filing_date
+    2014-08-08 carries revenue 9,442M, the value RESTATED in the 10-K filed 2015-08-07
+    (discontinued ops). The 10-K actually filed 2014-08-08 reported 11,287.6M (SEC companyfacts)."""
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        row = con.execute(
+            "SELECT revenue FROM raw_financial_periods WHERE ticker='ADP' AND market='US' AND period_type='ANNUAL' "
+            "AND period_end = DATE '2013-06-30' AND filing_date = DATE '2014-08-08'"
+        ).fetchone()
+    finally:
+        con.close()
+    assert row is not None
+    assert abs(row[0] - 11_287_600_000.0) / 11_287_600_000.0 < 0.01, (
+        f"ADP FY2013 row filed 2014-08-08 holds revenue {row[0]:,.0f} (value only published on 2015-08-07); "
+        f"knowable on 2014-08-08 was 11,287,600,000"
+    )
+
+
+def test_audit4_02_us_total_debt_silently_understated_for_notes_payable_issuers() -> None:
+    """MÉDIO: SEC debt resolver ignores NotesPayable/SeniorNotes/UnsecuredDebt/DebtInstrumentCarryingAmount,
+    so Realty Income (O: NotesPayable 22.66B) shows total_debt 67.3M -> netDebt/EBIT = -0.19 (net cash!),
+    EXR 0.5B vs 7.76B senior notes, APD 83.5M vs 14.49B. No quality flag is emitted."""
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        got = {}
+        for tk in ("O", "EXR", "APD"):
+            got[tk] = con.execute(
+                "SELECT total_debt FROM v_pit_financial_periods WHERE rebalance_date = DATE '2025-04-30' "
+                "AND ticker = ? AND period_type = 'ANNUAL' ORDER BY period_end DESC LIMIT 1", [tk]
+            ).fetchone()[0]
+    finally:
+        con.close()
+    expected = {"O": 22.6e9, "EXR": 7.7e9, "APD": 14.4e9}
+    bad = {tk: (got[tk], expected[tk]) for tk in expected if got[tk] is None or got[tk] < 0.5 * expected[tk]}
+    assert not bad, f"US total_debt understated vs SEC NotesPayable/SeniorNotes/DebtInstrumentCarryingAmount: {bad}"
+
+
+def test_audit4_03_v7_must_not_underperform_v6_on_blowup_and_cagr() -> None:
+    """ALTO (critério empírico do motor v7): BR Blowup T+1 v7 26.6% (53/199) > v6 19.8% (39/197);
+    Top20 CAGR v7 < v6 in BR (15.7 vs 16.1) and US (20.9 vs 23.4), and in both holdouts."""
+    sim = _full_sim()
+    fails = []
+    for mkt in ("BR", "US"):
+        w = sim["markets"][mkt]["windows"]["ALL_2016_2025"]
+        h = sim["markets"][mkt]["windows"]["HOLDOUT_2021_2025"]
+        b7, b6 = w["top20_v7"]["blowup_rate"], w["top20_v6"]["blowup_rate"]
+        c7, c6 = w["top20_v7"]["cagr"], w["top20_v6"]["cagr"]
+        h7, h6 = h["top20_v7"]["cagr"], h["top20_v6"]["cagr"]
+        if b7 > b6 + 1e-9:
+            fails.append(f"{mkt} blowup v7 {b7:.3f} > v6 {b6:.3f}")
+        if c7 < c6:
+            fails.append(f"{mkt} CAGR v7 {c7:.4f} < v6 {c6:.4f}")
+        if h7 < h6:
+            fails.append(f"{mkt} holdout CAGR v7 {h7:.4f} < v6 {h6:.4f}")
+    assert not fails, "; ".join(fails)
+
+
+def test_audit4_04_v7_top20_must_beat_equal_weight_of_its_own_eligible_pool_in_br() -> None:
+    """ALTO: BR Top20 v7 CAGR (15.7%) < equal-weight of the SAME eligible investable pool (16.3%) and the
+    Top20 blowup rate (26.6%) is statistically the pool base rate (27.4%): no demonstrated selection skill."""
+    import numpy as np
+    import polars as pl
+
+    cand = _full_sim()["cand_pool"].filter((pl.col("market") == "BR") & pl.col("return_12m").is_not_null())
+    top_r, ew_r = [], []
+    for (_,), g in cand.sort("rebalance_date").group_by(["rebalance_date"], maintain_order=True):
+        ew_r.append(g["return_12m"].mean())
+        top_r.append(g.sort(["score_v7", "ticker"], descending=[True, False]).head(20)["return_12m"].mean())
+    cagr = lambda r: float(np.prod(1 + np.array(r)) ** (1 / len(r)) - 1)
+    assert cagr(top_r) > cagr(ew_r), f"BR Top20 v7 CAGR {cagr(top_r):.4f} <= equal-weight eligible pool {cagr(ew_r):.4f}"
+
+
+def test_audit4_05_us_financials_underrepresented_in_pooled_top20_across_10_rebalances() -> None:
+    """MÉDIO: FINANCIAL is 15.4% of the US eligible pool but only 6.5% (13/200) of pooled Top-20 slots over
+    10 rebalances (ratio 0.42; binomial z ~ -3.5). Class re-ranking equalises pillars, not tails."""
+    import polars as pl
+
+    cand = _full_sim()["cand_pool"].filter(pl.col("market") == "US")
+    fin_top, n_top, fin_pool, n_pool = 0, 0, 0, 0
+    for (_,), g in cand.group_by(["rebalance_date"], maintain_order=True):
+        t = g.sort(["score_v7", "ticker"], descending=[True, False]).head(20)
+        fin_top += int((t["asset_class"] == "FINANCIAL").sum()); n_top += t.height
+        fin_pool += int((g["asset_class"] == "FINANCIAL").sum()); n_pool += g.height
+    ratio = (fin_top / n_top) / (fin_pool / n_pool)
+    assert ratio >= 0.5, f"US FINANCIAL top20 share {fin_top}/{n_top} vs pool share {fin_pool}/{n_pool} (ratio {ratio:.2f})"
+
+
+def test_audit4_06_cash_conversion_3y_is_masked_by_mean_of_ratios_and_dropped_loss_years() -> None:
+    """MÉDIO: cashConversion3y = mean(FCF_t/NI_t) over positive-NI years only. NI=[1,100,100],
+    OCF=[510,-190,-190] burns cash in 2 of 3 years but yields cc3y=+165 (no cap/flag)."""
+    a = [_ann(2022, ni=1.0, ocf=510.0), _ann(2023, ni=100.0, ocf=-190.0), _ann(2024, ni=100.0, ocf=-190.0)]
+    out = _score_single_request([_comp("CCMASK", a)], as_of="2025-04-30")["CCMASK"]
+    cc = out["cashConversion3y"]
+    assert cc is not None and cc < 0.40, f"cashConversion3y={cc} although cumulative FCF/NI over the window is ~0 (-2 FCF vs 201 NI)"
+
+
+def test_audit4_07_capital_negative_override_forces_profitability_95_for_financials() -> None:
+    """MÉDIO: CrossSectionalScorer forces profitabilityPercentile=95 for any class with
+    isCapitalNegativeCompounder (debt+equity-cash<=0 and EBIT>0), incl. FINANCIAL (cash-rich insurers/brokers)."""
+    ps = [_ann(y, debt=100.0, cash=1000.0, eq=200.0, ni=5.0, ocf=6.0, ebit=100.0) for y in (2022, 2023, 2024)]
+    out = _score_single_request([_comp("FINCAP", ps, ac="FINANCIAL")], as_of="2025-04-30")["FINCAP"]
+    assert out["profitabilityPercentile"] != 95.0, f"FINANCIAL got forced profitabilityPercentile={out['profitabilityPercentile']} (ROE 2.5%)"
+
+
+def test_audit4_08_missing_sbc_in_one_quarter_silently_drops_sbc_from_adjusted_fcf() -> None:
+    """MÉDIO: TtmReconstructor.sum4 returns null SBC if ONE of 4 quarters is null and FMC uses `?: 0.0`,
+    so AdjFCF/FCF yield (25% weight) equals un-adjusted FCF for big-tech SEC filers with one missing YTD fact."""
+    def q(end, start, sbc):
+        p = {"periodEnd": end, "periodType": "QUARTERLY", "periodStart": start, "filingDate": "2025-02-01",
+             "revenue": 250.0, "ebit": 25.0, "netIncome": 25.0, "operatingCashFlow": 100.0, "capex": -10.0,
+             "totalDebt": 1.0, "cashAndEquivalents": 1.0, "shareholdersEquity": 100.0,
+             "periodEndShares": 100.0, "dilutedShares": 100.0, "source": "AUDIT4"}
+        if sbc is not None:
+            p["stockBasedCompensation"] = sbc
+        return p
+    spec = [("2024-03-31", "2024-01-01"), ("2024-06-30", "2024-04-01"), ("2024-09-30", "2024-07-01"), ("2024-12-31", "2024-10-01")]
+    full = [q(e, s, 100.0) for e, s in spec]
+    holey = [q(e, s, None if e == "2024-09-30" else 100.0) for e, s in spec]
+    none = [q(e, s, None) for e, s in spec]
+    fy = lambda ps: _score_single_request([_comp("SBCQ", ps)], as_of="2025-04-30")["SBCQ"]["fcfYield"]
+    y_full, y_holey, y_none = fy(full), fy(holey), fy(none)
+    assert y_holey is not None and y_none is not None and y_holey < y_none - 1e-12, (
+        f"fcfYield with 3/4 SBC quarters ({y_holey}) equals no-SBC yield ({y_none}); full-SBC yield is {y_full}"
+    )
+
+
+def test_audit4_09_cvm_interest_on_loans_classified_as_dividends_paid() -> None:
+    """MÉDIO: `_cvm_is_dividend` (and CvmStreamParser.isDividendDescription) match any 'juros sobre' line in
+    6.03.* (interest on loans/leases). 129/282 B3 issuers with dividends_paid>0 had NO Yahoo dividend in the TTM
+    (e.g. NEMO3 R$1.58B 'dividends' with net loss R$-2.1B)."""
+    import ingest
+
+    assert not ingest._cvm_is_dividend("pagamento de juros sobre empréstimos e financiamentos")
+    assert not ingest._cvm_is_dividend("juros sobre passivo de arrendamento")
+    con = duckdb.connect(str(BACKTEST_DIR / "lynch_pit.duckdb"), read_only=True)
+    try:
+        n, nodiv = con.execute(
+            """
+            WITH a AS (SELECT ticker, dividends_paid FROM (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY period_end DESC) rn
+                FROM v_pit_financial_periods WHERE rebalance_date = DATE '2025-04-30' AND market = 'BR' AND period_type = 'ANNUAL')
+                WHERE rn = 1 AND dividends_paid > 0)
+            SELECT COUNT(*), SUM(CASE WHEN s.dividend_yield_ttm IS NULL OR s.dividend_yield_ttm = 0 THEN 1 ELSE 0 END)
+            FROM a LEFT JOIN v_pit_market_snapshots s ON s.ticker = a.ticker AND s.rebalance_date = DATE '2025-04-30'
+            """
+        ).fetchone()
+    finally:
+        con.close()
+    assert nodiv / n < 0.10, f"{nodiv}/{n} B3 issuers report dividends_paid>0 while Yahoo shows no TTM dividend"
+
+
+def test_audit4_10_scoring_engine_version_not_bumped_after_v7() -> None:
+    """MÉDIO: SCORING_ENGINE_VERSION is still 6 although the scoring changed in v7/e15c320;
+    LynchScreenerApp.migrateScoringIfNeeded skips rescoreAll when stored version >= 6."""
+    import re
+
+    src = (BACKTEST_DIR.parent / "engine" / "src" / "main" / "kotlin" / "com" / "lynchscreener" / "domain" / "LynchScoringEngine.kt").read_text(encoding="utf-8")
+    ver = int(re.search(r"SCORING_ENGINE_VERSION\s*=\s*(\d+)", src).group(1))
+    assert ver >= 7, f"SCORING_ENGINE_VERSION={ver}: installed apps keep v6 scores after upgrading to the v7 engine"

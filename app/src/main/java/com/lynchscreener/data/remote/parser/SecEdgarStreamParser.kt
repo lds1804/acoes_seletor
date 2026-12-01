@@ -84,9 +84,21 @@ object SecEdgarStreamParser {
         "LongTermDebtNoncurrent",
         "LongTermDebtAndCapitalLeaseObligations",
     )
-    private val DEBT_TOTAL_LT_TAGS = listOf("LongTermDebt")
+    private val DEBT_TOTAL_LT_TAGS = listOf(
+        "LongTermDebt",
+        "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+        "DebtAndCapitalLeaseObligations",
+        "DebtInstrumentCarryingAmount",
+        "SeniorNotes",
+        "NotesPayable",
+        "UnsecuredLongTermDebt",
+        "UnsecuredDebt",
+    )
     private val DEBT_CURRENT_TOTAL_TAGS = listOf("DebtCurrent")
-    private val DEBT_LT_CURRENT_TAGS = listOf("LongTermDebtCurrent")
+    private val DEBT_LT_CURRENT_TAGS = listOf(
+        "LongTermDebtCurrent",
+        "LongTermDebtAndCapitalLeaseObligationsCurrent",
+    )
     private val DEBT_SHORT_TERM_TAGS = listOf("ShortTermBorrowings", "CommercialPaper")
 
     private val DILUTED_SHARES_TAGS = listOf("WeightedAverageNumberOfDilutedSharesOutstanding")
@@ -497,7 +509,7 @@ object SecEdgarStreamParser {
         if (reportedEbit != null) return reportedEbit
         if (pretaxIncome != null && interestExpense != null) return pretaxIncome + abs(interestExpense)
         if (grossProfit != null && opex != null) return grossProfit - abs(opex)
-        return pretaxIncome
+        return null
     }
 
     private fun collectDistinctEnds(

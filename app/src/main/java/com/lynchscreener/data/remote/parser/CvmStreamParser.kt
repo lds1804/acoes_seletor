@@ -602,8 +602,26 @@ object CvmStreamParser {
     )
 
     private fun isDividendDescription(desc: String): Boolean {
-        if (desc.contains("recebido")) return false
-        return desc.contains("dividendo") || desc.contains("juros sobre") || desc.contains("jcp")
+        if (desc.contains("recebido") ||
+            desc.contains("empréstimo") || desc.contains("emprestimo") ||
+            desc.contains("financiamento") || desc.contains("arrendamento") ||
+            desc.contains("debênture") || desc.contains("debenture") ||
+            desc.contains("mútuo") || desc.contains("mutuo") ||
+            desc.contains("leasing") ||
+            desc.contains("não controlador") || desc.contains("nao controlador") ||
+            desc.contains("não-controlador") || desc.contains("nao-controlador") ||
+            desc.contains("minoritár") || desc.contains("minoritar") || desc.contains("minórit")
+        ) {
+            return false
+        }
+        return desc.contains("dividendo") ||
+            desc.contains("jcp") ||
+            desc.contains("juros sobre capital") ||
+            desc.contains("juros sobre o capital") ||
+            desc.contains("juros s/ capital") ||
+            desc.contains("juros s/ o capital") ||
+            desc.contains("juros sobre patrimônio") ||
+            desc.contains("juros sobre patrimonio")
     }
 
     // -----------------------------------------------------------------

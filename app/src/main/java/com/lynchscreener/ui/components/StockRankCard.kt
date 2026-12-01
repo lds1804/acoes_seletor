@@ -186,10 +186,11 @@ fun StockRankCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // Row 3: Divided 5-column institutional metric strip (shows ROIC for non-financials/non-REITs)
-        val isFinOrReit = AssetClassClassifier.isFinancial(c.sector, c.subsector) ||
-            AssetClassClassifier.isReit(c.sector, c.subsector)
-        val showRoic = !isFinOrReit && c.roic != null
+        // Row 3: Divided 5-column institutional metric strip (shows ROIC only for NON_FINANCIAL)
+        val ac = AssetClassClassifier.classify(c.sector, c.subsector)
+        val isFinOrReit = ac == com.lynchscreener.domain.model.AssetClass.FINANCIAL ||
+            ac == com.lynchscreener.domain.model.AssetClass.REIT
+        val showRoic = ac == com.lynchscreener.domain.model.AssetClass.NON_FINANCIAL && c.roic != null
         val profLabel = if (showRoic) "ROIC" else "ROE"
         val profValue = if (showRoic) c.roic else c.roe
 

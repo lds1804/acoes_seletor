@@ -10,6 +10,7 @@ import com.lynchscreener.domain.model.ScoreComponent
 import java.util.Arrays
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Result of running [DataQualityGate] + [CrossSectionalScorer] for one company.
@@ -58,13 +59,16 @@ object CrossSectionalScorer {
      */
     const val USE_SECTOR_BLEND = false
 
-    // Universal downside-risk score caps (same for BR and US; chosen on 2016–2020 diagnostic window only).
+    // Universal downside-risk score caps (same for BR and US; calibrated on 2016–2020 diagnostic window only).
     const val VALUE_TRAP_SCORE_CAP = 50
     const val NEGATIVE_CASH_CONVERSION_SCORE_CAP = 48
-    const val LOW_CASH_CONVERSION_LIMIT = 0.40
-    const val LOW_CASH_CONVERSION_SCORE_CAP = 62
-    const val HIGH_LEVERAGE_NET_DEBT_EBIT = 4.0
-    const val HIGH_LEVERAGE_SCORE_CAP = 60
+    const val LOW_CASH_CONVERSION_RAMP_END = 0.50
+    const val HIGH_LEVERAGE_RAMP_START = 3.0
+    const val HIGH_LEVERAGE_RAMP_END = 6.0
+    const val HIGH_LEVERAGE_SCORE_CAP = 55
+    const val NEGATIVE_GROWTH_CAP_AT_ZERO = 62.0
+    const val NEGATIVE_GROWTH_CAP_SEVERE = 48.0
+    const val NEGATIVE_GROWTH_SEVERE_THRESHOLD = -0.15
 
     // Growth gate: negative robust growth cannot earn a high growth percentile.
     const val GROWTH_GATE_SEVERE = -0.10
@@ -73,9 +77,11 @@ object CrossSectionalScorer {
     const val GROWTH_GATE_MILD_BONUS = 10.0
     const val GROWTH_GATE_MILD_CEIL = 45.0
 
-    // GARP: PEGY carries half of the NON_FINANCIAL valuation pillar.
-    private const val W_GARP_PEGY = 0.50
-    private const val W_GARP_OTHER = 0.25
+    // GARP: PEGY carries 70% of the NON_FINANCIAL valuation pillar (only valuation metric with positive 2016–2020 IC in both BR & US).
+    private const val W_GARP_PEGY = 0.70
+    private const val W_GARP_OTHER = 0.15
+    private const val W_CYC_PB = 0.50
+    private const val W_CYC_OTHER = 0.25
 
     private const val M_EV_EBIT = 0
     private const val M_FCF_YIELD = 1
@@ -114,9 +120,10 @@ object CrossSectionalScorer {
     private const val RAT_PROF_CYC = 9
     private const val RAT_GROWTH_CYC = 10
     private const val RAT_QUAL_CYC = 11
+    private const val RAT_GROWTH_FIN = 12
 
     private val RATIONALE_DESCS = arrayOf(
-        "PEGY (50%), EV/EBIT e AdjFCF Yield",
+        "PEGY (70%), EV/EBIT e AdjFCF Yield",
         "P/VP ajustado ao ROE, PEGY (ou P/L) e DY",
         "EV/EBIT e P/L normalizados pelo ciclo",
         "ROE TTM, ROE médio 3a e estabilidade 5a",
@@ -128,6 +135,7 @@ object CrossSectionalScorer {
         "Consistência de lucro e ROE",
         "Regressão log-EPS 5–7a e margem YoY",
         "Dív.Líq/EBIT, FCF/Lucro 3a e consistência de lucro",
+        "Regressão log-EPS 5–7a, lucro YoY e receita YoY",
     )
 
     private val INSUFFICIENT_RATIONALE = Array(RATIONALE_DESCS.size) { i ->
@@ -315,7 +323,7 @@ object CrossSectionalScorer {
                     val a = pPb[i]; val b = pEvEbit[i]; val c = pFcfYield[i]
                     expectedMetrics += 3
                     availableMetrics += countValid3(a, b, c)
-                    combineWeighted3(a, W_GARP_PEGY, b, W_GARP_OTHER, c, W_GARP_OTHER)
+                    combineWeighted3(a, W_CYC_PB, b, W_CYC_OTHER, c, W_CYC_OTHER)
                 }
             }
 
@@ -424,18 +432,21 @@ object CrossSectionalScorer {
             }
         }
 
-        // Preserve explicit 95th-percentile floor for capital-negative compounders with positive NOPAT
+        // Preserve explicit 95th-percentile floor for capital-negative NON_FINANCIAL compounders with positive NOPAT
         for (i in 0 until n) {
-            if (eligible[i].metrics.isCapitalNegativeCompounder) {
+            if (eligible[i].input.assetClass == AssetClass.NON_FINANCIAL &&
+                eligible[i].metrics.isCapitalNegativeCompounder
+            ) {
                 profArr[i] = CAPITAL_NEGATIVE_COMPOUNDER_PERCENTILE
             }
         }
 
-        emitEligibleEvaluations(eligible, valArr, profArr, growArr, qualArr, covArr, out)
+        emitEligibleEvaluations(eligible, classIds, valArr, profArr, growArr, qualArr, covArr, out)
     }
 
     private fun emitEligibleEvaluations(
         eligible: List<EvaluatedRow>,
+        classIds: IntArray,
         valArr: DoubleArray,
         profArr: DoubleArray,
         growArr: DoubleArray,
@@ -444,6 +455,40 @@ object CrossSectionalScorer {
         out: Array<ScreenerEvaluation?>,
     ) {
         val n = eligible.size
+
+        // Align 4-pillar composite dispersion across AssetClasses (when classCount >= 10) so
+        // lower inter-pillar covariance (e.g. FINANCIAL) does not compress its upper tail vs REIT/NON_FINANCIAL.
+        val rawComp = DoubleArray(n)
+        var allSum = 0.0
+        val numClasses = AssetClass.entries.size
+        val cCnt = IntArray(numClasses)
+        val cSum = DoubleArray(numClasses)
+        for (i in 0 until n) {
+            val v = if (valArr[i].isNaN()) 50.0 else valArr[i]
+            val p = if (profArr[i].isNaN()) 50.0 else profArr[i]
+            val g = if (growArr[i].isNaN()) 50.0 else growArr[i]
+            val q = if (qualArr[i].isNaN()) 50.0 else qualArr[i]
+            val comp = 0.25 * (v + p + g + q)
+            rawComp[i] = comp
+            allSum += comp
+            val c = classIds[i]
+            cCnt[c]++
+            cSum[c] += comp
+        }
+        val allMean = if (n > 0) allSum / n.toDouble() else 50.0
+        var allVarSum = 0.0
+        val cMean = DoubleArray(numClasses) { c -> if (cCnt[c] > 0) cSum[c] / cCnt[c].toDouble() else 50.0 }
+        val cVarSum = DoubleArray(numClasses)
+        for (i in 0 until n) {
+            val dAll = rawComp[i] - allMean
+            allVarSum += dAll * dAll
+            val c = classIds[i]
+            val dC = rawComp[i] - cMean[c]
+            cVarSum[c] += dC * dC
+        }
+        val allStd = if (n > 1) sqrt(allVarSum / n.toDouble()) else 0.0
+        val cStd = DoubleArray(numClasses) { c -> if (cCnt[c] > 1) sqrt(cVarSum[c] / cCnt[c].toDouble()) else 0.0 }
+
         for (i in 0 until n) {
             val r = eligible[i]
             val m = r.metrics
@@ -462,17 +507,23 @@ object CrossSectionalScorer {
             val qualPts = ((if (qualPct.isNaN()) 50.0 else qualPct) / 100.0) * PILLAR_WEIGHT
 
             val baseInt = valPts.roundToInt() + profPts.roundToInt() + growPts.roundToInt() + qualPts.roundToInt()
+            val c = classIds[i]
+            val alignedScoreDouble = if (cCnt[c] >= 10 && allStd > 1e-6 && cStd[c] > 1e-6) {
+                50.0 + (rawComp[i] - cMean[c]) * (allStd / cStd[c])
+            } else {
+                baseInt.toDouble()
+            }
             val lossMaking = m.ttmNetIncome != null && m.ttmNetIncome <= 0.0
             val hasIncompleteAccounting =
                 QualityFlag.MISSING_CASHFLOW_DATA in r.gate.flags ||
                     QualityFlag.MISSING_DEBT_DATA in r.gate.flags ||
                     coverage < MIN_FULL_SCORE_COVERAGE
-            var cappedScore = baseInt
+            var cappedDouble = alignedScoreDouble
             if (lossMaking) {
-                cappedScore = minOf(cappedScore, LOSS_MAKING_SCORE_CAP)
+                cappedDouble = minOf(cappedDouble, LOSS_MAKING_SCORE_CAP.toDouble())
             }
             if (hasIncompleteAccounting) {
-                cappedScore = minOf(cappedScore, INCOMPLETE_DATA_SCORE_CAP)
+                cappedDouble = minOf(cappedDouble, INCOMPLETE_DATA_SCORE_CAP.toDouble())
             }
 
             val valBoxed = if (valPct.isNaN()) null else valPct
@@ -482,27 +533,53 @@ object CrossSectionalScorer {
 
             val category = classifyCategory(r, valBoxed, profBoxed, qualBoxed)
 
-            // Universal downside-risk caps (value trap, negative / low FCF conversion, high leverage).
-            val preRiskScore = cappedScore
-            if (category == LynchCategory.VALUE_TRAP) {
-                cappedScore = minOf(cappedScore, VALUE_TRAP_SCORE_CAP)
+            // Smooth universal downside-risk ramps (zero hard cliffs; identical across BR and US).
+            val preRiskDouble = cappedDouble
+            val vpEff = if (valPct.isNaN()) 50.0 else valPct
+            val ppEff = if (profPct.isNaN()) 50.0 else profPct
+            if (vpEff > 55.0 && ppEff < 30.0) {
+                val sev = ((vpEff - 55.0) / 15.0).coerceIn(0.0, 1.0) * ((30.0 - ppEff) / 15.0).coerceIn(0.0, 1.0)
+                cappedDouble = minOf(cappedDouble, 100.0 - (100.0 - VALUE_TRAP_SCORE_CAP) * sev)
+            } else if (category == LynchCategory.VALUE_TRAP) {
+                cappedDouble = minOf(cappedDouble, VALUE_TRAP_SCORE_CAP.toDouble())
             }
+
+            // Shrinking multi-year earnings cannot enter the Top-20 compounder tier (smooth cap 62 -> 48).
+            val rg = m.robustGrowth
+            if (rg != null && rg < 0.0) {
+                val t = (-rg / (-NEGATIVE_GROWTH_SEVERE_THRESHOLD)).coerceIn(0.0, 1.0)
+                val negGrowthCap = NEGATIVE_GROWTH_CAP_AT_ZERO - (NEGATIVE_GROWTH_CAP_AT_ZERO - NEGATIVE_GROWTH_CAP_SEVERE) * t
+                cappedDouble = minOf(cappedDouble, negGrowthCap)
+            }
+
             if (ac == AssetClass.NON_FINANCIAL || ac == AssetClass.CYCLICAL) {
                 val cc = m.cashConversion3y
                 if (cc != null) {
                     if (cc < 0.0) {
-                        cappedScore = minOf(cappedScore, NEGATIVE_CASH_CONVERSION_SCORE_CAP)
-                    } else if (cc < LOW_CASH_CONVERSION_LIMIT) {
-                        cappedScore = minOf(cappedScore, LOW_CASH_CONVERSION_SCORE_CAP)
+                        cappedDouble = minOf(cappedDouble, NEGATIVE_CASH_CONVERSION_SCORE_CAP.toDouble())
+                    } else if (cc < LOW_CASH_CONVERSION_RAMP_END) {
+                        val ccCap = NEGATIVE_CASH_CONVERSION_SCORE_CAP +
+                            (100.0 - NEGATIVE_CASH_CONVERSION_SCORE_CAP) * (cc / LOW_CASH_CONVERSION_RAMP_END)
+                        cappedDouble = minOf(cappedDouble, ccCap)
                     }
                 }
-                val lev = m.netDebtToEbit
-                if (lev != null && lev > HIGH_LEVERAGE_NET_DEBT_EBIT) {
-                    cappedScore = minOf(cappedScore, HIGH_LEVERAGE_SCORE_CAP)
+                val effectiveLev = m.netDebtToEbit ?: if (
+                    m.ttmEbit != null && m.ttmEbit <= 0.0 &&
+                    m.latestDebt != null && m.latestCash != null &&
+                    (m.latestDebt - m.latestCash) > 0.0
+                ) {
+                    HIGH_LEVERAGE_RAMP_END
+                } else {
+                    null
+                }
+                if (effectiveLev != null && effectiveLev > HIGH_LEVERAGE_RAMP_START) {
+                    val t = ((effectiveLev - HIGH_LEVERAGE_RAMP_START) / (HIGH_LEVERAGE_RAMP_END - HIGH_LEVERAGE_RAMP_START)).coerceIn(0.0, 1.0)
+                    val levCap = 100.0 - (100.0 - HIGH_LEVERAGE_SCORE_CAP) * t
+                    cappedDouble = minOf(cappedDouble, levCap)
                 }
             }
-            val riskCapped = cappedScore < preRiskScore
-            val finalScore = cappedScore.coerceIn(0, 100)
+            val riskCapped = cappedDouble < preRiskDouble - 1e-9
+            val finalScore = cappedDouble.roundToInt().coerceIn(0, 100)
 
             val comps = ArrayList<ScoreComponent>(if (finalScore != baseInt) 5 else 4)
             comps.add(
@@ -527,7 +604,7 @@ object CrossSectionalScorer {
                     label = "Rentabilidade Real (25%)",
                     points = profPts,
                     maxPoints = PILLAR_WEIGHT,
-                    rationale = if (m.isCapitalNegativeCompounder) {
+                    rationale = if (ac == AssetClass.NON_FINANCIAL && m.isCapitalNegativeCompounder) {
                         "Capital investido negativo com NOPAT positivo — percentil 95 (compounder)."
                     } else {
                         cachedRationale(
@@ -547,7 +624,14 @@ object CrossSectionalScorer {
                     label = "Crescimento e Momentum (25%)",
                     points = growPts,
                     maxPoints = PILLAR_WEIGHT,
-                    rationale = cachedRationale(growPct, if (ac == AssetClass.CYCLICAL) RAT_GROWTH_CYC else RAT_GROWTH),
+                    rationale = cachedRationale(
+                        growPct,
+                        when (ac) {
+                            AssetClass.CYCLICAL -> RAT_GROWTH_CYC
+                            AssetClass.FINANCIAL, AssetClass.REIT -> RAT_GROWTH_FIN
+                            else -> RAT_GROWTH
+                        },
+                    ),
                 ),
             )
             comps.add(
@@ -568,14 +652,23 @@ object CrossSectionalScorer {
             )
             if (finalScore != baseInt) {
                 val riskDominates = riskCapped && !lossMaking
-                val capKey = if (lossMaking) "LOSS_CAP" else if (riskDominates) "RISK_CAP" else "QUALITY_CAP"
-                val capLabel = if (lossMaking) "Ajuste prejuízo TTM" else if (riskDominates) "Teto risco (armadilha/caixa/alavancagem)" else "Teto dados incompletos"
-                val capRationale = if (lossMaking) {
-                    "Lucro TTM não-positivo limita a nota a $LOSS_MAKING_SCORE_CAP."
-                } else if (riskDominates) {
-                    "Armadilha de valor, conversão de caixa 3a negativa/baixa ou Dív.Líq/EBIT > $HIGH_LEVERAGE_NET_DEBT_EBIT limitam a nota."
-                } else {
-                    "Cobertura contábil parcial (DFC/dívida ausente ou cobertura < 70%) limita a nota a $INCOMPLETE_DATA_SCORE_CAP."
+                val capKey = when {
+                    lossMaking -> "LOSS_CAP"
+                    riskDominates -> "RISK_CAP"
+                    hasIncompleteAccounting && finalScore < baseInt -> "QUALITY_CAP"
+                    else -> "CLASS_ALIGN"
+                }
+                val capLabel = when (capKey) {
+                    "LOSS_CAP" -> "Ajuste prejuízo TTM"
+                    "RISK_CAP" -> "Teto risco (armadilha/caixa/alavancagem/retração)"
+                    "QUALITY_CAP" -> "Teto dados incompletos"
+                    else -> "Normalização entre classes"
+                }
+                val capRationale = when (capKey) {
+                    "LOSS_CAP" -> "Lucro TTM não-positivo limita a nota a $LOSS_MAKING_SCORE_CAP."
+                    "RISK_CAP" -> "Rampa contínua de risco (armadilha de valor, retração de lucro, FCF/Lucro 3a ou Dív.Líq/EBIT)."
+                    "QUALITY_CAP" -> "Cobertura contábil parcial (DFC/dívida ausente ou cobertura < 70%) limita a nota a $INCOMPLETE_DATA_SCORE_CAP."
+                    else -> "Ajuste de dispersão do composto para paridade de cauda entre classes de ativos."
                 }
                 comps.add(
                     ScoreComponent(

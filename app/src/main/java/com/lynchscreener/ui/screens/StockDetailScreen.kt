@@ -142,7 +142,9 @@ fun StockDetailScreen(viewModel: DetailViewModel, onBack: () -> Unit) {
         }
 
         val market = Market.fromCode(company.market)
-        val isFinancial = LynchScoringEngine.isFinancialSector(company.sector, company.subsector)
+        val ac = com.lynchscreener.domain.model.AssetClassClassifier.classify(company.sector, company.subsector)
+        val isFinancial = ac == com.lynchscreener.domain.model.AssetClass.FINANCIAL ||
+            ac == com.lynchscreener.domain.model.AssetClass.REIT
 
         LazyColumn(
             modifier = Modifier.navigationBarsPadding(),

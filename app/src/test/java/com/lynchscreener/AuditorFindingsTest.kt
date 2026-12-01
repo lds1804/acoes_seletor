@@ -549,4 +549,118 @@ class AuditorFindingsTest {
             QualityFlag.MISSING_EQUITY in noEqGate.flags,
         )
     }
+
+    // ---------------------------------------------------------------------
+    // Hostile Audit Round 4 - HEAD 0e9a7f4 (post e26cc6e..0e9a7f4)
+    // NOTE: written without a local Gradle; reproduced on the same Kotlin bytecode via
+    // backtest/engine-cli.jar in backtest/test_auditor_findings.py (audit4_06..08).
+    // ---------------------------------------------------------------------
+
+    private fun audit4Annual(
+        y: Int,
+        ni: Double,
+        ocf: Double,
+        ebit: Double = 100.0,
+        debt: Double = 100.0,
+        cash: Double = 10.0,
+        equity: Double = 200.0,
+    ) = RawPeriod(
+        periodEnd = "$y-12-31",
+        periodType = PeriodType.ANNUAL,
+        periodStart = "$y-01-01",
+        filingDate = "${y + 1}-03-15",
+        revenue = 1000.0,
+        ebit = ebit,
+        netIncome = ni,
+        operatingCashFlow = ocf,
+        capex = -10.0,
+        totalDebt = debt,
+        cashAndEquivalents = cash,
+        shareholdersEquity = equity,
+        periodEndShares = 100.0,
+        dilutedShares = 100.0,
+    )
+
+    private fun audit4Input(ticker: String, periods: List<RawPeriod>, ac: AssetClass) = CompanyScoringInput(
+        ticker = ticker,
+        market = Market.BR,
+        sector = "x",
+        assetClass = ac,
+        periods = periods,
+        snapshot = MarketSnapshot(price = 10.0, sharesOutstanding = 100.0),
+    )
+
+    @Test
+    fun audit4_01_cvmStreamParser_interestOnLoansMustNotBeCountedAsDividendsPaid() {
+        val csv = buildString {
+            appendLine("CNPJ_CIA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;DT_RECEB;VERSAO;ESCALA_MOEDA;CD_CONTA;DS_CONTA;VL_CONTA")
+            appendLine("11.111.111/0001-11;ÚLTIMO;2024-01-01;2024-12-31;2025-03-01;1;MIL;6.03.02;Pagamento de Juros sobre Empréstimos e Financiamentos;-500")
+        }
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("dfp_cia_aberta_DFC_MI_con_2024.csv"))
+            zos.write(csv.toByteArray(StandardCharsets.ISO_8859_1))
+            zos.closeEntry()
+        }
+        val targets = mapOf("11.111.111/0001-11" to CvmStreamParser.TargetIssuer(listOf("TST3"), AssetClass.NON_FINANCIAL))
+        val parsed = CvmStreamParser.parseStatementZipStream(ByteArrayInputStream(baos.toByteArray()), targets, isItr = false)
+        val div = parsed.firstOrNull()?.dividendsPaid
+        assertTrue("Interest on loans (juros sobre empréstimos) was parsed as dividendsPaid=$div", div == null || div == 0.0)
+    }
+
+    @Test
+    fun audit4_02_cashConversion3y_mustNotBeMaskedByTinyNetIncomeYear() {
+        val periods = listOf(
+            audit4Annual(2022, ni = 1.0, ocf = 510.0),
+            audit4Annual(2023, ni = 100.0, ocf = -190.0),
+            audit4Annual(2024, ni = 100.0, ocf = -190.0),
+        )
+        val m = FundamentalMetricsCalculator.compute(audit4Input("CCMASK", periods, AssetClass.NON_FINANCIAL), asOfDate = "2025-04-30")
+        assertTrue(
+            "cashConversion3y=${m.cashConversion3y}: cash burned in 2 of 3 years but mean-of-ratios reports a huge conversion",
+            m.cashConversion3y != null && m.cashConversion3y!! < 0.40,
+        )
+    }
+
+    @Test
+    fun audit4_03_capitalNegativeOverrideMustNotForceProfitability95OnFinancials() {
+        val periods = (2022..2024).map { audit4Annual(it, ni = 5.0, ocf = 6.0, ebit = 100.0, debt = 100.0, cash = 1000.0, equity = 200.0) }
+        val ev = CrossSectionalScorer.evaluateUniverse(
+            listOf(audit4Input("FINCAP", periods, AssetClass.FINANCIAL)),
+            asOfDate = "2025-04-30",
+        ).single()
+        assertNotEquals("FINANCIAL (ROE 2.5%) forced to profitabilityPercentile 95", 95.0, ev.profitabilityPercentile)
+    }
+
+    @Test
+    fun audit4_04_oneMissingSbcQuarterMustNotSilentlyDropSbcFromAdjustedFcf() {
+        fun q(end: String, start: String, sbc: Double?) = RawPeriod(
+            periodEnd = end,
+            periodType = PeriodType.QUARTERLY,
+            periodStart = start,
+            filingDate = "2025-02-01",
+            revenue = 250.0,
+            ebit = 25.0,
+            netIncome = 25.0,
+            operatingCashFlow = 100.0,
+            capex = -10.0,
+            stockBasedCompensation = sbc,
+            totalDebt = 1.0,
+            cashAndEquivalents = 1.0,
+            shareholdersEquity = 100.0,
+            periodEndShares = 100.0,
+            dilutedShares = 100.0,
+        )
+        val periods = listOf(
+            q("2024-03-31", "2024-01-01", 100.0),
+            q("2024-06-30", "2024-04-01", 100.0),
+            q("2024-09-30", "2024-07-01", null),
+            q("2024-12-31", "2024-10-01", 100.0),
+        )
+        val m = FundamentalMetricsCalculator.compute(audit4Input("SBCQ", periods, AssetClass.NON_FINANCIAL), asOfDate = "2025-04-30")
+        assertTrue(
+            "AdjFCF (${m.adjFcf}) equals unadjusted FCF (${m.fcf}) because one SBC quarter is null",
+            m.adjFcf == null || m.fcf == null || m.adjFcf!! < m.fcf!!,
+        )
+    }
 }

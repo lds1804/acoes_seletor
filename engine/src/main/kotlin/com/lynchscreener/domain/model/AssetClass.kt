@@ -55,8 +55,14 @@ object AssetClassClassifier {
         "siderurg", "metal", "commodit", "papel", "celulose", "madeira",
         "petroquim", "petroq", "químic", "quimic", "chemical",
         "automobil", "montadora", "automóve", "automove", "autopeç", "autopec",
+        "auto manufacturers", "auto parts",
         "veículos", "veiculos", "airline", "aére", "aere", "avia",
         "agro", "fertiliz", "semiconductor",
+    )
+
+    private val REIT_EXCLUDED_KEYWORDS = listOf(
+        "real estate services", "real estate management",
+        "real estate development", "real estate brokerage",
     )
 
     private val REIT_KEYWORDS = listOf(
@@ -75,6 +81,7 @@ object AssetClassClassifier {
         val s = sector?.lowercase().orEmpty()
         val ind = industry?.lowercase().orEmpty()
         if (s.isBlank() && ind.isBlank()) return false
+        if (REIT_EXCLUDED_KEYWORDS.any { s.contains(it) || ind.contains(it) }) return false
         return REIT_KEYWORDS.any { s.contains(it) || ind.contains(it) }
     }
 

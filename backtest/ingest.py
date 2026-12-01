@@ -262,9 +262,42 @@ def _cvm_is_capex(desc: str, val: float = -1.0) -> bool:
 
 
 def _cvm_is_dividend(desc: str) -> bool:
-    if "recebido" in desc:
+    if any(
+        w in desc
+        for w in (
+            "recebido",
+            "empréstimo",
+            "emprestimo",
+            "financiamento",
+            "arrendamento",
+            "debênture",
+            "debenture",
+            "mútuo",
+            "mutuo",
+            "leasing",
+            "não controlador",
+            "nao controlador",
+            "não-controlador",
+            "nao-controlador",
+            "minoritár",
+            "minoritar",
+            "minórit",
+        )
+    ):
         return False
-    return any(w in desc for w in ("dividendo", "juros sobre", "jcp"))
+    return any(
+        w in desc
+        for w in (
+            "dividendo",
+            "jcp",
+            "juros sobre capital",
+            "juros sobre o capital",
+            "juros s/ capital",
+            "juros s/ o capital",
+            "juros sobre patrimônio",
+            "juros sobre patrimonio",
+        )
+    )
 
 
 def _cvm_scale(raw: str | None) -> float:
@@ -1188,9 +1221,21 @@ CASH_TAGS = [
     "CashAndCashEquivalentsAtCarryingValue",
 ]
 DEBT_NONCURRENT_TAGS = ["LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations"]
-DEBT_TOTAL_LT_TAGS = ["LongTermDebt"]
+DEBT_TOTAL_LT_TAGS = [
+    "LongTermDebt",
+    "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+    "DebtAndCapitalLeaseObligations",
+    "DebtInstrumentCarryingAmount",
+    "SeniorNotes",
+    "NotesPayable",
+    "UnsecuredLongTermDebt",
+    "UnsecuredDebt",
+]
 DEBT_CURRENT_TOTAL_TAGS = ["DebtCurrent"]
-DEBT_LT_CURRENT_TAGS = ["LongTermDebtCurrent"]
+DEBT_LT_CURRENT_TAGS = [
+    "LongTermDebtCurrent",
+    "LongTermDebtAndCapitalLeaseObligationsCurrent",
+]
 DEBT_SHORT_TERM_TAGS = ["ShortTermBorrowings", "CommercialPaper"]
 DILUTED_SHARES_TAGS = ["WeightedAverageNumberOfDilutedSharesOutstanding"]
 PERIOD_END_SHARES_TAGS = ["EntityCommonStockSharesOutstanding", "CommonStockSharesOutstanding"]
@@ -1284,7 +1329,12 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     start = None
                 out_list.append(SecFact(start, end, filed, form, item.get("accn"), fv))
 
-    def resolve_flow(tags: list[str], is_annual: bool, pick_latest: bool = False) -> dict[str, SecFact]:
+    def resolve_flow(
+        tags: list[str],
+        is_annual: bool,
+        pick_latest: bool = False,
+        max_filed_by_end: dict[str, str] | None = None,
+    ) -> dict[str, SecFact]:
         if not pick_latest:
             best_by_end: dict[str, tuple[str, int, SecFact]] = {}
             for tag_idx, tag in enumerate(tags):
@@ -1294,6 +1344,10 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                         continue
                     if not is_annual and f.form not in QUARTER_FORMS:
                         continue
+                    if max_filed_by_end is not None:
+                        lim = max_filed_by_end.get(f.end)
+                        if lim is None or f.filed > lim:
+                            continue
                     if not f.start:
                         continue
                     d = days_between(f.start, f.end)
@@ -1321,6 +1375,10 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     continue
                 if not is_annual and f.form not in QUARTER_FORMS:
                     continue
+                if max_filed_by_end is not None:
+                    lim = max_filed_by_end.get(f.end)
+                    if lim is None or f.filed > lim:
+                        continue
                 if not f.start:
                     continue
                 d = days_between(f.start, f.end)
@@ -1432,7 +1490,12 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                 merged.setdefault(end, fp)
         return merged
 
-    def resolve_instant(tags: list[str], is_annual: bool, pick_latest: bool = False) -> dict[str, SecFact]:
+    def resolve_instant(
+        tags: list[str],
+        is_annual: bool,
+        pick_latest: bool = False,
+        max_filed_by_end: dict[str, str] | None = None,
+    ) -> dict[str, SecFact]:
         if not pick_latest:
             best_by_end: dict[str, tuple[str, int, SecFact]] = {}
             for tag_idx, tag in enumerate(tags):
@@ -1442,6 +1505,10 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                         continue
                     if not is_annual and f.form not in QUARTER_FORMS:
                         continue
+                    if max_filed_by_end is not None:
+                        lim = max_filed_by_end.get(f.end)
+                        if lim is None or f.filed > lim:
+                            continue
                     prev = per_tag.get(f.end)
                     if prev is None or f.filed < prev.filed:
                         per_tag[f.end] = f
@@ -1460,6 +1527,10 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     continue
                 if not is_annual and f.form not in QUARTER_FORMS:
                     continue
+                if max_filed_by_end is not None:
+                    lim = max_filed_by_end.get(f.end)
+                    if lim is None or f.filed > lim:
+                        continue
                 prev = per_tag.get(f.end)
                 if prev is None or f.filed > prev.filed:
                     per_tag[f.end] = f
@@ -1516,6 +1587,7 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
         rev_by_end: dict[str, SecFact],
         eq_by_end: dict[str, SecFact],
         pick_latest: bool,
+        max_filed_by_end: dict[str, str] | None = None,
     ) -> dict[str, tuple[float | None, float | None, str, str | None]]:
         if not ends:
             return {}
@@ -1541,6 +1613,8 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
         for tag in (NET_INCOME_TAGS + REVENUE_TAGS + EQUITY_TAGS + PERIOD_END_SHARES_TAGS + DILUTED_SHARES_TAGS):
             for f in tag_facts.get(tag, ()):
                 if f.form in allowed_forms and f.end in end_set:
+                    if max_filed_by_end is not None and f.filed > max_filed_by_end.get(f.end, ""):
+                        continue
                     vintages_by_end.setdefault(f.end, set()).add(_vkey(f))
 
         def _get_slot(e: str, vk: str) -> dict:
@@ -1554,6 +1628,8 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
         for f in tag_facts.get("CommonStockSharesOutstanding", ()):
             if f.form not in allowed_forms or f.end not in end_set or f.val <= 0.0:
                 continue
+            if max_filed_by_end is not None and f.filed > max_filed_by_end.get(f.end, ""):
+                continue
             sl = _get_slot(f.end, _vkey(f))
             prev = sl["comm"]
             if prev is None or (f.filed >= prev.filed if pick_latest else f.filed < prev.filed):
@@ -1562,6 +1638,8 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
         for tag in DILUTED_SHARES_TAGS:
             for f in tag_facts.get(tag, ()):
                 if f.form not in allowed_forms or f.end not in end_set or f.val <= 0.0 or not f.start:
+                    continue
+                if max_filed_by_end is not None and f.filed > max_filed_by_end.get(f.end, ""):
                     continue
                 d = days_between(f.start, f.end)
                 if d is None:
@@ -1606,6 +1684,8 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
             cands = ends_by_vintage.get(vk)
             if cands is not None:
                 for e in cands:
+                    if max_filed_by_end is not None and f.filed > max_filed_by_end.get(e, ""):
+                        continue
                     d = days_between(e, f.end)
                     if d is None or not (-15 <= d <= 75):
                         continue
@@ -1618,6 +1698,8 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                         sl["ent"] = f
                         sl["ent_dist"] = dist
             elif f.end in end_set:
+                if max_filed_by_end is not None and f.filed > max_filed_by_end.get(f.end, ""):
+                    continue
                 sl = _get_slot(f.end, vk)
                 prev = sl["ent"]
                 if prev is None or 0 < sl["ent_dist"] or (
@@ -1672,35 +1754,83 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     best_tier = tier
                     best_pair = (pe, dil, filed, accn)
             if best_pair is not None:
+                # If a comparative 10-K vintage at `cutoff[end]` restates diluted shares after a stock split
+                # (e.g. NVDA/AVGO/ANET 3rd comparative income-statement year lacks Balance Sheet CommonStock),
+                # scale the older tier-3 pair to the post-split basis so shares match `fdate = cutoff[end]`.
+                if pick_latest and max_filed_by_end is not None:
+                    lim = max_filed_by_end.get(end, "")
+                    if lim and best_pair[2] < lim and best_pair[1] is not None and best_pair[1] > 0:
+                        best_new_dil = None
+                        best_new_accn = None
+                        for sl in slot_map.values():
+                            if sl["dil"] is not None and sl["dil"].filed == lim:
+                                d_new = _normalize_sec_share_val(
+                                    sl["dil"].val,
+                                    sl["ent"].val if sl["ent"] is not None else None,
+                                    ticker_ent_med,
+                                    rev_val,
+                                    eq_val,
+                                    is_annual,
+                                )
+                                if d_new is not None and d_new > 0:
+                                    best_new_dil = d_new
+                                    best_new_accn = sl["dil"].accn
+                        if best_new_dil is not None:
+                            ratio = best_new_dil / best_pair[1]
+                            if max(ratio, 1.0 / ratio) >= 1.5:
+                                new_pe = best_pair[0] * ratio if best_pair[0] is not None else None
+                                best_pair = (new_pe, best_new_dil, lim, best_new_accn or best_pair[3])
                 out[end] = best_pair
         return out
 
-    def resolve_debt(is_annual: bool, pick_latest: bool = False) -> dict[str, float]:
-        nc = resolve_instant(DEBT_NONCURRENT_TAGS, is_annual, pick_latest)
-        tlt = resolve_instant(DEBT_TOTAL_LT_TAGS, is_annual, pick_latest)
-        dc = resolve_instant(DEBT_CURRENT_TOTAL_TAGS, is_annual, pick_latest)
-        ltc = resolve_instant(DEBT_LT_CURRENT_TAGS, is_annual, pick_latest)
-        stb = resolve_instant(DEBT_SHORT_TERM_TAGS, is_annual, pick_latest)
-        out: dict[str, float] = {}
+    def resolve_debt(
+        is_annual: bool,
+        pick_latest: bool = False,
+        max_filed_by_end: dict[str, str] | None = None,
+    ) -> dict[str, tuple[float, str]]:
+        nc = resolve_instant(DEBT_NONCURRENT_TAGS, is_annual, pick_latest, max_filed_by_end)
+        tlt = resolve_instant(DEBT_TOTAL_LT_TAGS, is_annual, pick_latest, max_filed_by_end)
+        dc = resolve_instant(DEBT_CURRENT_TOTAL_TAGS, is_annual, pick_latest, max_filed_by_end)
+        ltc = resolve_instant(DEBT_LT_CURRENT_TAGS, is_annual, pick_latest, max_filed_by_end)
+        stb = resolve_instant(DEBT_SHORT_TERM_TAGS, is_annual, pick_latest, max_filed_by_end)
+        out: dict[str, tuple[float, str]] = {}
         for end in set(nc) | set(tlt) | set(dc) | set(ltc) | set(stb):
             v_nc = nc[end].val if end in nc else None
             v_tlt = tlt[end].val if end in tlt else None
             v_dc = dc[end].val if end in dc else None
             v_ltc = ltc[end].val if end in ltc else None
             v_stb = stb[end].val if end in stb else None
+            used_filed: list[str] = []
             if v_nc is not None:
-                curr_leg = v_dc if v_dc is not None else ((v_ltc or 0.0) + (v_stb or 0.0))
+                used_filed.append(nc[end].filed)
+                if v_dc is not None:
+                    curr_leg = v_dc
+                    used_filed.append(dc[end].filed)
+                else:
+                    curr_leg = (v_ltc or 0.0) + (v_stb or 0.0)
+                    if end in ltc:
+                        used_filed.append(ltc[end].filed)
+                    if end in stb:
+                        used_filed.append(stb[end].filed)
                 tot = v_nc + curr_leg
             elif v_tlt is not None:
+                used_filed.append(tlt[end].filed)
+                if end in stb:
+                    used_filed.append(stb[end].filed)
                 tot = v_tlt + (v_stb or 0.0)
             elif v_dc is not None:
+                used_filed.append(dc[end].filed)
                 tot = v_dc
             elif v_ltc is not None or v_stb is not None:
+                if end in ltc:
+                    used_filed.append(ltc[end].filed)
+                if end in stb:
+                    used_filed.append(stb[end].filed)
                 tot = (v_ltc or 0.0) + (v_stb or 0.0)
             else:
                 tot = None
             if tot is not None and math.isfinite(tot):
-                out[end] = tot
+                out[end] = (tot, max(used_filed) if used_filed else "")
         return out
 
     emitted_by_pk: dict[tuple[str, str, str], tuple] = {}
@@ -1712,43 +1842,56 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
             return pretax + abs(intr)
         if gp is not None and opex is not None:
             return gp - abs(opex)
-        return pretax
+        return None
 
-    def _resolve_fdate_and_accn(anchor: SecFact, share_pair: tuple | None) -> tuple[str, str | None]:
-        if share_pair is not None and not anchor.form.endswith("/A") and anchor.filed and share_pair[2]:
-            gap = days_between(share_pair[2], anchor.filed)
-            if gap is not None and gap > 120:
-                return share_pair[2], (share_pair[3] or anchor.accn)
-        return anchor.filed, anchor.accn
+    # Annuals: emit EVERY distinct anchor filing vintage (e.g. original 10-K + comparative restatements)
+    # with ALL facts strictly aligned to `f.filed <= vintage_filed` (zero look-ahead leakage!).
+    ann_vintages_by_end: dict[str, set[str]] = {}
+    for tag in (NET_INCOME_TAGS + REVENUE_TAGS):
+        for f in tag_facts.get(tag, ()):
+            if f.form in ANNUAL_FORMS and f.start:
+                d = days_between(f.start, f.end)
+                if d is not None and 330 <= d <= 385:
+                    ann_vintages_by_end.setdefault(f.end, set()).add(f.filed)
+    # Only use EQUITY_TAGS vintages for periods that have no income-statement anchor,
+    # avoiding 3-year-old Statement of Stockholders' Equity opening balances from post-split 10-Ks.
+    ni_rev_ends = set(ann_vintages_by_end)
+    for tag in EQUITY_TAGS:
+        for f in tag_facts.get(tag, ()):
+            if f.form in ANNUAL_FORMS and f.end not in ni_rev_ends:
+                ann_vintages_by_end.setdefault(f.end, set()).add(f.filed)
 
-    # Annuals: emit BOTH earliest as-reported filing AND latest restated filing (when distinct
-    # filed date exists) so DuckDB preserves true multi-version PIT restatement history!
-    for pick_latest in (False, True):
-        ann_rev = resolve_flow(REVENUE_TAGS, True, pick_latest)
-        ann_ebit = resolve_flow(EBIT_TAGS, True, pick_latest)
-        ann_int = resolve_flow(INTEREST_EXPENSE_TAGS, True, pick_latest)
-        ann_gp = resolve_flow(GROSS_PROFIT_TAGS, True, pick_latest)
-        ann_opex = resolve_flow(OPEX_TAGS, True, pick_latest)
-        ann_ni = resolve_flow(NET_INCOME_TAGS, True, pick_latest)
-        ann_ocf = resolve_flow(OCF_TAGS, True, pick_latest)
-        ann_capex = resolve_flow(CAPEX_TAGS, True, pick_latest)
-        ann_sbc = resolve_flow(SBC_TAGS, True, pick_latest)
-        ann_div = resolve_flow(DIVIDENDS_PAID_TAGS, True, pick_latest)
-        ann_tax = resolve_flow(TAX_TAGS, True, pick_latest)
-        ann_pretax = resolve_flow(PRETAX_TAGS, True, pick_latest)
-        ann_eq = resolve_instant(EQUITY_TAGS, True, pick_latest)
-        ann_min = resolve_instant(MINORITY_TAGS, True, pick_latest)
-        ann_cash = resolve_instant(CASH_TAGS, True, pick_latest)
-        ann_debt = resolve_debt(True, pick_latest)
-        ann_ends = sorted(set(ann_ni) | set(ann_rev) | set(ann_eq))
-        ann_shares = _resolve_aligned_sec_shares(ann_ends, True, ann_rev, ann_eq, pick_latest)
+    ann_vintage_lists: dict[str, list[str]] = {e: sorted(vs) for e, vs in ann_vintages_by_end.items()}
+    max_ann_vintages = max((len(vs) for vs in ann_vintage_lists.values()), default=0)
+
+    for k in range(max_ann_vintages):
+        cutoff = {e: vs[k] for e, vs in ann_vintage_lists.items() if k < len(vs)}
+        ann_rev = resolve_flow(REVENUE_TAGS, True, True, cutoff)
+        ann_ebit = resolve_flow(EBIT_TAGS, True, True, cutoff)
+        ann_int = resolve_flow(INTEREST_EXPENSE_TAGS, True, True, cutoff)
+        ann_gp = resolve_flow(GROSS_PROFIT_TAGS, True, True, cutoff)
+        ann_opex = resolve_flow(OPEX_TAGS, True, True, cutoff)
+        ann_ni = resolve_flow(NET_INCOME_TAGS, True, True, cutoff)
+        ann_ocf = resolve_flow(OCF_TAGS, True, True, cutoff)
+        ann_capex = resolve_flow(CAPEX_TAGS, True, True, cutoff)
+        ann_sbc = resolve_flow(SBC_TAGS, True, True, cutoff)
+        ann_div = resolve_flow(DIVIDENDS_PAID_TAGS, True, True, cutoff)
+        ann_tax = resolve_flow(TAX_TAGS, True, True, cutoff)
+        ann_pretax = resolve_flow(PRETAX_TAGS, True, True, cutoff)
+        ann_eq = resolve_instant(EQUITY_TAGS, True, True, cutoff)
+        ann_min = resolve_instant(MINORITY_TAGS, True, True, cutoff)
+        ann_cash = resolve_instant(CASH_TAGS, True, True, cutoff)
+        ann_debt = resolve_debt(True, True, cutoff)
+        ann_ends = sorted(cutoff.keys())
+        ann_shares = _resolve_aligned_sec_shares(ann_ends, True, ann_rev, ann_eq, True, cutoff)
 
         for end in ann_ends:
             anchor = ann_ni.get(end) or ann_rev.get(end) or ann_eq.get(end)
             if not anchor:
                 continue
             sp = ann_shares.get(end)
-            fdate, accn = _resolve_fdate_and_accn(anchor, sp)
+            fdate = cutoff[end]
+            accn = anchor.accn or (sp[3] if sp else None)
             ebit_v = _derive_ebit(
                 ann_ebit[end].val if end in ann_ebit else None,
                 ann_pretax[end].val if end in ann_pretax else None,
@@ -1767,7 +1910,7 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     ann_ocf[end].val if end in ann_ocf else None,
                     ann_capex[end].val if end in ann_capex else None,
                     ann_sbc[end].val if end in ann_sbc else None,
-                    ann_debt.get(end),
+                    ann_debt[end][0] if end in ann_debt else None,
                     ann_cash[end].val if end in ann_cash else None,
                     ann_eq[end].val if end in ann_eq else None,
                     ann_min[end].val if end in ann_min else None,
@@ -1780,7 +1923,7 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                 ),
             )
 
-    # Quarters: emit BOTH earliest as-reported AND latest restated versions
+    # Quarters: emit BOTH earliest as-reported AND latest restated versions, never back-dating fdate
     for pick_latest in (False, True):
         q_rev = resolve_quarter_flow(REVENUE_TAGS, pick_latest)
         q_ebit = resolve_quarter_flow(EBIT_TAGS, pick_latest)
@@ -1806,7 +1949,16 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
             if not anchor:
                 continue
             sp = q_shares.get(end)
-            fdate, accn = _resolve_fdate_and_accn(anchor, sp)
+            row_filed = [anchor.filed]
+            for d_map in (q_rev, q_ebit, q_int, q_gp, q_opex, q_ni, q_ocf, q_capex, q_sbc, q_div, q_tax, q_pretax, q_eq, q_min, q_cash):
+                if end in d_map and d_map[end].filed:
+                    row_filed.append(d_map[end].filed)
+            if end in q_debt and q_debt[end][1]:
+                row_filed.append(q_debt[end][1])
+            if sp and sp[2]:
+                row_filed.append(sp[2])
+            fdate = max(row_filed)
+            accn = anchor.accn
             q_ebit_v = _derive_ebit(
                 q_ebit[end].val if end in q_ebit else None,
                 q_pretax[end].val if end in q_pretax else None,
@@ -1825,7 +1977,7 @@ def parse_sec_companyfacts_pit(ticker: str, raw_json: dict, min_end_year: int = 
                     q_ocf[end].val if end in q_ocf else None,
                     q_capex[end].val if end in q_capex else None,
                     q_sbc[end].val if end in q_sbc else None,
-                    q_debt.get(end),
+                    q_debt[end][0] if end in q_debt else None,
                     q_cash[end].val if end in q_cash else None,
                     q_eq[end].val if end in q_eq else None,
                     q_min[end].val if end in q_min else None,

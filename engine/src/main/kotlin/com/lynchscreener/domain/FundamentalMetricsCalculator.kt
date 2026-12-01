@@ -204,8 +204,10 @@ object FundamentalMetricsCalculator {
         val roe5Buf = scratch.roe5Buf
         var roe5Cnt = 0
 
-        var cc3Sum = 0.0
+        var cc3FcfSum = 0.0
+        var cc3NiSum = 0.0
         var cc3Cnt = 0
+        val cc3Ratios = scratch.cc3Ratios
 
         var lossYearsInLast5 = 0
         val prof5Buf = scratch.prof5Buf
@@ -344,9 +346,16 @@ object FundamentalMetricsCalculator {
                     roe3Sum += ni / p.shareholdersEquity
                     roe3Cnt++
                 }
-                if (p.operatingCashFlow != null && p.capex != null && ni != null && ni > 0.0) {
+                if (p.operatingCashFlow != null && p.capex != null && ni != null) {
                     val pFcf = p.operatingCashFlow - abs(p.capex) - (p.stockBasedCompensation?.let { abs(it) } ?: 0.0)
-                    cc3Sum += pFcf / ni
+                    cc3FcfSum += pFcf
+                    cc3NiSum += ni
+                    val yrRatio = when {
+                        ni > 0.0 -> pFcf / ni
+                        pFcf < 0.0 -> -1.0
+                        else -> 0.0
+                    }
+                    if (cc3Cnt < cc3Ratios.size) cc3Ratios[cc3Cnt] = yrRatio
                     cc3Cnt++
                 }
                 if (p.ebit != null) {
@@ -402,9 +411,23 @@ object FundamentalMetricsCalculator {
         } else {
             null
         }
-        val cashConversion3y = if (cc3Cnt >= 2) cc3Sum / cc3Cnt
-        else if (cc3Cnt == 1) cc3Sum
-        else cashConversionTtm
+        val cashConversion3y = if (cc3Cnt > 0) {
+            val cumRatio = when {
+                cc3NiSum > 0.0 -> cc3FcfSum / cc3NiSum
+                cc3FcfSum < 0.0 -> -1.0
+                else -> 0.0
+            }
+            if (cc3Cnt >= 2) {
+                java.util.Arrays.sort(cc3Ratios, 0, cc3Cnt)
+                val med = if (cc3Cnt % 2 == 1) cc3Ratios[cc3Cnt / 2]
+                else 0.5 * (cc3Ratios[cc3Cnt / 2 - 1] + cc3Ratios[cc3Cnt / 2])
+                minOf(cumRatio, med)
+            } else {
+                cumRatio
+            }
+        } else {
+            cashConversionTtm
+        }
 
         val dyTtm = input.snapshot.dividendYieldTtm?.takeIf { it >= 0.0 && it.isFinite() }
             ?: if (marketCap != null && ttm?.dividendsPaid != null) {
@@ -815,6 +838,7 @@ object FundamentalMetricsCalculator {
     private class MetricsScratch {
         val roe5Buf = DoubleArray(5)
         val prof5Buf = DoubleArray(5)
+        val cc3Ratios = DoubleArray(3)
         val opMarginBuf = DoubleArray(10)
         val netMarginBuf = DoubleArray(10)
         val xs = DoubleArray(10)

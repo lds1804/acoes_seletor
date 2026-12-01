@@ -32,7 +32,7 @@ class LynchScoringEngine {
          * Bump whenever the scoring rules change, so already persisted scores are
          * recomputed on the next launch ([com.lynchscreener.data.repository.AssetRepository.rescoreAll]).
          */
-        const val SCORING_ENGINE_VERSION = 6
+        const val SCORING_ENGINE_VERSION = 7
 
         // Non-financial sectors. Weights follow Lynch's GARP priorities: earnings
         // growth and the price paid for it first, then return on capital. P/VP and

@@ -66,14 +66,4 @@ class SecClient(
             }
         }
     }
-
-    /** Legacy helper retained for single-ticker fallback callers. */
-    suspend fun fetchCompanyFacts(cik: String): String {
-        require(cik.length == 10) { "CIK must be zero-padded to 10 digits, got '$cik'" }
-        rateLimiter.acquire()
-        return client.get(
-            SEC_COMPANY_FACTS.format(cik),
-            mapOf("User-Agent" to SEC_USER_AGENT),
-        )
-    }
 }

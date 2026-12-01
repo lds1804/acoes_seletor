@@ -527,10 +527,7 @@ object CrossSectionalScorer {
                 baseInt.toDouble()
             }
             val lossMaking = m.ttmNetIncome != null && m.ttmNetIncome <= 0.0
-            val hasIncompleteAccounting =
-                QualityFlag.MISSING_CASHFLOW_DATA in r.gate.flags ||
-                    QualityFlag.MISSING_DEBT_DATA in r.gate.flags ||
-                    coverage < MIN_FULL_SCORE_COVERAGE
+            val hasIncompleteAccounting = coverage < MIN_FULL_SCORE_COVERAGE
             var cappedDouble = alignedScoreDouble
             if (lossMaking) {
                 cappedDouble = minOf(cappedDouble, LOSS_MAKING_SCORE_CAP.toDouble())
@@ -546,14 +543,11 @@ object CrossSectionalScorer {
 
             val category = classifyCategory(r, valBoxed, profBoxed, qualBoxed)
 
-            // Smooth universal downside-risk ramps (zero hard cliffs; identical across BR and US).
+            // Non-redundant universal downside-risk guards (identical across BR and US;
+            // validated on 2016–2020 diagnostic window). Moderate leverage & cash conversion
+            // are already scored continuously in the Quality pillar.
             val preRiskDouble = cappedDouble
-            val vpEff = if (valPct.isNaN()) 50.0 else valPct
-            val ppEff = if (profPct.isNaN()) 50.0 else profPct
-            if (vpEff > 55.0 && ppEff < 30.0) {
-                val sev = ((vpEff - 55.0) / 15.0).coerceIn(0.0, 1.0) * ((30.0 - ppEff) / 15.0).coerceIn(0.0, 1.0)
-                cappedDouble = minOf(cappedDouble, 100.0 - (100.0 - VALUE_TRAP_SCORE_CAP) * sev)
-            } else if (category == LynchCategory.VALUE_TRAP) {
+            if (category == LynchCategory.VALUE_TRAP) {
                 cappedDouble = minOf(cappedDouble, VALUE_TRAP_SCORE_CAP.toDouble())
             }
 
@@ -567,28 +561,14 @@ object CrossSectionalScorer {
 
             if (ac == AssetClass.NON_FINANCIAL || ac == AssetClass.CYCLICAL) {
                 val cc = m.cashConversion3y
-                if (cc != null) {
-                    if (cc < 0.0) {
-                        cappedDouble = minOf(cappedDouble, NEGATIVE_CASH_CONVERSION_SCORE_CAP.toDouble())
-                    } else if (cc < LOW_CASH_CONVERSION_RAMP_END) {
-                        val ccCap = NEGATIVE_CASH_CONVERSION_SCORE_CAP +
-                            (100.0 - NEGATIVE_CASH_CONVERSION_SCORE_CAP) * (cc / LOW_CASH_CONVERSION_RAMP_END)
-                        cappedDouble = minOf(cappedDouble, ccCap)
-                    }
+                if (cc != null && cc < 0.0) {
+                    cappedDouble = minOf(cappedDouble, NEGATIVE_CASH_CONVERSION_SCORE_CAP.toDouble())
                 }
-                val effectiveLev = m.netDebtToEbit ?: if (
-                    m.ttmEbit != null && m.ttmEbit <= 0.0 &&
+                if (m.ttmEbit != null && m.ttmEbit <= 0.0 &&
                     m.latestDebt != null && m.latestCash != null &&
                     (m.latestDebt - m.latestCash) > 0.0
                 ) {
-                    HIGH_LEVERAGE_RAMP_END
-                } else {
-                    null
-                }
-                if (effectiveLev != null && effectiveLev > HIGH_LEVERAGE_RAMP_START) {
-                    val t = ((effectiveLev - HIGH_LEVERAGE_RAMP_START) / (HIGH_LEVERAGE_RAMP_END - HIGH_LEVERAGE_RAMP_START)).coerceIn(0.0, 1.0)
-                    val levCap = 100.0 - (100.0 - HIGH_LEVERAGE_SCORE_CAP) * t
-                    cappedDouble = minOf(cappedDouble, levCap)
+                    cappedDouble = minOf(cappedDouble, HIGH_LEVERAGE_SCORE_CAP.toDouble())
                 }
             }
             val riskCapped = cappedDouble < preRiskDouble - 1e-9

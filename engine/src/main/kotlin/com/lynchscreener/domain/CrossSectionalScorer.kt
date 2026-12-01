@@ -228,32 +228,39 @@ object CrossSectionalScorer {
     ) {
         val n = eligible.size
 
-        // Map unique non-blank sector names ONCE to compact integer IDs (0..numSectors-1)
-        val sectorMap = HashMap<String, Int>(32)
-        val sectorIds = IntArray(n) { -1 }
+        // Map unique non-blank sector names ONCE only when sector blending is enabled
+        val numClasses = AssetClass.entries.size
         val classIds = IntArray(n)
-        for (i in 0 until n) {
-            val r = eligible[i]
-            classIds[i] = r.input.assetClass.ordinal
-            val sec = r.input.sector
-            if (!sec.isNullOrBlank()) {
-                var id = sectorMap[sec]
-                if (id == null) {
-                    id = sectorMap.size
-                    sectorMap[sec] = id
+        val sectorIds = if (USE_SECTOR_BLEND) IntArray(n) { -1 } else IntArray(0)
+        var numSectors = 0
+        if (USE_SECTOR_BLEND) {
+            val sectorMap = HashMap<String, Int>(32)
+            for (i in 0 until n) {
+                val r = eligible[i]
+                classIds[i] = r.input.assetClass.ordinal
+                val sec = r.input.sector
+                if (!sec.isNullOrBlank()) {
+                    var id = sectorMap[sec]
+                    if (id == null) {
+                        id = sectorMap.size
+                        sectorMap[sec] = id
+                    }
+                    sectorIds[i] = id
                 }
-                sectorIds[i] = id
+            }
+            numSectors = sectorMap.size
+        } else {
+            for (i in 0 until n) {
+                classIds[i] = eligible[i].input.assetClass.ordinal
             }
         }
-        val numSectors = sectorMap.size
-        val numClasses = AssetClass.entries.size
 
-        // Reusable scratch buffers shared across ALL 22 metric pools & 4 pillar re-ranks (zero repeated pool allocations)
+        // Reusable scratch buffers shared across ALL metric pools & 4 pillar re-ranks (zero repeated pool allocations)
         val scratch = PoolScratch(
             rawBuf = DoubleArray(n),
             allSortedBuf = DoubleArray(n),
             classBuf = DoubleArray(n),
-            sectorBuf = DoubleArray(n),
+            sectorBuf = if (USE_SECTOR_BLEND) DoubleArray(n) else DoubleArray(0),
             classCounts = IntArray(numClasses),
             classStarts = IntArray(numClasses),
             classOffsets = IntArray(numClasses),
@@ -263,33 +270,39 @@ object CrossSectionalScorer {
             numSectors = numSectors,
         )
 
-        val pEvEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EV_EBIT)
-        val pFcfYield = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_FCF_YIELD)
-        val pPegy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PEGY)
-        val pPbAdjRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PB_ADJ_ROE)
-        val pPe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PE)
-        val pDy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_DY)
-        val pEvNormEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EV_NORM_EBIT)
-        val pPeNorm = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PE_NORM)
+        val mNF = 1 shl AssetClass.NON_FINANCIAL.ordinal
+        val mFIN = 1 shl AssetClass.FINANCIAL.ordinal
+        val mCYC = 1 shl AssetClass.CYCLICAL.ordinal
+        val mREIT = 1 shl AssetClass.REIT.ordinal
+        val mFinReit = mFIN or mREIT
+        val mNfCyc = mNF or mCYC
+        val mAll = mNF or mFIN or mCYC or mREIT
 
-        val pRoic = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROIC)
-        val pRoic3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROIC_3Y)
-        val pRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROE)
-        val pRoe3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROE_3Y)
-        val pRoeStd = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_ROE_STD)
+        val pEvEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EV_EBIT, mNfCyc)
+        val pFcfYield = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_FCF_YIELD, mNfCyc)
+        val pPegy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PEGY, mNF or mFinReit)
+        val pPbAdjRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PB_ADJ_ROE, mFinReit)
+        val pPe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PE, mFinReit)
+        val pDy = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_DY, mFinReit)
 
-        val pGrowth = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_GROWTH)
-        val pRevYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_REV_YOY)
-        val pEarnYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_EARN_YOY)
-        val pMarginDelta = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_MARGIN_DELTA)
+        val pRoic = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROIC, mNF)
+        val pRoic3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROIC_3Y, mNF)
+        val pRoe = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROE, mAll)
+        val pRoe3y = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_ROE_3Y, mNF or mFinReit)
+        val pRoeStd = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_ROE_STD, mFinReit)
 
-        val pCashConv = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_CASH_CONV)
-        val pDilution = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_DILUTION)
-        val pNetDebtEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_NET_DEBT_EBIT)
-        val pProfitConsist = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_PROFIT_CONSIST)
-        val pEarnVol = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EARN_VOL)
-        val pPayoutCoh = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PAYOUT_COH)
-        val pPb = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PB)
+        val pGrowth = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_GROWTH, mAll)
+        val pRevYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_REV_YOY, mNF or mFinReit)
+        val pEarnYoY = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_EARN_YOY, mFinReit)
+        val pMarginDelta = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_MARGIN_DELTA, mNfCyc)
+
+        val pCashConv = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_CASH_CONV, mNfCyc)
+        val pDilution = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_DILUTION, mNF)
+        val pNetDebtEbit = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_NET_DEBT_EBIT, mNfCyc)
+        val pProfitConsist = buildMetricPoolPrimitive(eligible, classIds, sectorIds, false, scratch, M_PROFIT_CONSIST, mCYC or mFinReit)
+        val pEarnVol = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_EARN_VOL, mFinReit)
+        val pPayoutCoh = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PAYOUT_COH, mFinReit)
+        val pPb = buildMetricPoolPrimitive(eligible, classIds, sectorIds, true, scratch, M_PB, mCYC)
 
         val valArr = DoubleArray(n) { Double.NaN }
         val profArr = DoubleArray(n) { Double.NaN }
@@ -899,6 +912,7 @@ object CrossSectionalScorer {
         lowerIsBetter: Boolean,
         scratch: PoolScratch,
         metricId: Int,
+        classMask: Int,
     ): DoubleArray {
         val n = eligible.size
         val result = DoubleArray(n) { Double.NaN }
@@ -906,6 +920,10 @@ object CrossSectionalScorer {
         val allSortedBuf = scratch.allSortedBuf
         var validCount = 0
         for (i in 0 until n) {
+            if ((classMask and (1 shl classIds[i])) == 0) {
+                rawBuf[i] = Double.NaN
+                continue
+            }
             val v = extractMetricPrimitive(eligible[i].metrics, metricId)
             rawBuf[i] = v
             if (!v.isNaN()) {
@@ -925,26 +943,23 @@ object CrossSectionalScorer {
         val hi = quantileSorted(allSortedBuf, validCount, WINSOR_HIGH_Q)
 
         val classCounts = scratch.classCounts
-        val sectorCounts = scratch.sectorCounts
         val classStarts = scratch.classStarts
         val classOffsets = scratch.classOffsets
-        val sectorStarts = scratch.sectorStarts
-        val sectorOffsets = scratch.sectorOffsets
         val classBuf = scratch.classBuf
-        val sectorBuf = scratch.sectorBuf
         val numClasses = classCounts.size
-        val numSectors = scratch.numSectors
 
         Arrays.fill(classCounts, 0)
-        Arrays.fill(sectorCounts, 0)
+        if (USE_SECTOR_BLEND) Arrays.fill(scratch.sectorCounts, 0)
         for (i in 0 until n) {
             val v = rawBuf[i]
             if (v.isNaN()) continue
             val w = v.coerceIn(lo, hi)
             rawBuf[i] = w
             classCounts[classIds[i]]++
-            val sid = sectorIds[i]
-            if (USE_SECTOR_BLEND && sid >= 0) sectorCounts[sid]++
+            if (USE_SECTOR_BLEND) {
+                val sid = sectorIds[i]
+                if (sid >= 0) scratch.sectorCounts[sid]++
+            }
         }
 
         var cOff = 0
@@ -953,51 +968,76 @@ object CrossSectionalScorer {
             classOffsets[c] = cOff
             cOff += classCounts[c]
         }
-        var sOff = 0
-        for (s in 0 until numSectors) {
-            sectorStarts[s] = sOff
-            sectorOffsets[s] = sOff
-            if (sectorCounts[s] >= 2) sOff += sectorCounts[s]
-        }
 
-        for (i in 0 until n) {
-            val w = rawBuf[i]
-            if (w.isNaN()) continue
-            val c = classIds[i]
-            classBuf[classOffsets[c]++] = w
-            val sid = sectorIds[i]
-            if (sid >= 0 && sectorCounts[sid] >= 2) {
-                sectorBuf[sectorOffsets[sid]++] = w
+        if (USE_SECTOR_BLEND) {
+            val sectorCounts = scratch.sectorCounts
+            val sectorStarts = scratch.sectorStarts
+            val sectorOffsets = scratch.sectorOffsets
+            val sectorBuf = scratch.sectorBuf
+            val numSectors = scratch.numSectors
+            var sOff = 0
+            for (s in 0 until numSectors) {
+                sectorStarts[s] = sOff
+                sectorOffsets[s] = sOff
+                if (sectorCounts[s] >= 2) sOff += sectorCounts[s]
             }
-        }
-
-        for (c in 0 until numClasses) {
-            val cnt = classCounts[c]
-            if (cnt > 1) Arrays.sort(classBuf, classStarts[c], classStarts[c] + cnt)
-        }
-        for (s in 0 until numSectors) {
-            val cnt = sectorCounts[s]
-            if (cnt >= 2) Arrays.sort(sectorBuf, sectorStarts[s], sectorStarts[s] + cnt)
-        }
-
-        for (i in 0 until n) {
-            val w = rawBuf[i]
-            if (w.isNaN()) continue
-            val c = classIds[i]
-            val cCnt = classCounts[c]
-            val classPct = if (cCnt >= 2) {
-                percentileInSortedRange(classBuf, classStarts[c], cCnt, w, lowerIsBetter)
-            } else {
-                percentileInSortedRange(allSortedBuf, 0, validCount, w, lowerIsBetter)
+            for (i in 0 until n) {
+                val w = rawBuf[i]
+                if (w.isNaN()) continue
+                classBuf[classOffsets[classIds[i]]++] = w
+                val sid = sectorIds[i]
+                if (sid >= 0 && sectorCounts[sid] >= 2) {
+                    sectorBuf[sectorOffsets[sid]++] = w
+                }
             }
-            val sid = sectorIds[i]
-            val sCnt = if (sid >= 0) sectorCounts[sid] else 0
-            result[i] = if (sCnt >= 2) {
-                val secPct = percentileInSortedRange(sectorBuf, sectorStarts[sid], sCnt, w, lowerIsBetter)
-                val weight = sCnt.toDouble() / (sCnt.toDouble() + SECTOR_SHRINKAGE_K)
-                weight * secPct + (1.0 - weight) * classPct
-            } else {
-                classPct
+            for (c in 0 until numClasses) {
+                val cnt = classCounts[c]
+                if (cnt > 1) Arrays.sort(classBuf, classStarts[c], classStarts[c] + cnt)
+            }
+            for (s in 0 until numSectors) {
+                val cnt = sectorCounts[s]
+                if (cnt >= 2) Arrays.sort(sectorBuf, sectorStarts[s], sectorStarts[s] + cnt)
+            }
+            for (i in 0 until n) {
+                val w = rawBuf[i]
+                if (w.isNaN()) continue
+                val c = classIds[i]
+                val cCnt = classCounts[c]
+                val classPct = if (cCnt >= 2) {
+                    percentileInSortedRange(classBuf, classStarts[c], cCnt, w, lowerIsBetter)
+                } else {
+                    percentileInSortedRange(allSortedBuf, 0, validCount, w, lowerIsBetter)
+                }
+                val sid = sectorIds[i]
+                val sCnt = if (sid >= 0) sectorCounts[sid] else 0
+                result[i] = if (sCnt >= 2) {
+                    val secPct = percentileInSortedRange(sectorBuf, sectorStarts[sid], sCnt, w, lowerIsBetter)
+                    val weight = sCnt.toDouble() / (sCnt.toDouble() + SECTOR_SHRINKAGE_K)
+                    weight * secPct + (1.0 - weight) * classPct
+                } else {
+                    classPct
+                }
+            }
+        } else {
+            for (i in 0 until n) {
+                val w = rawBuf[i]
+                if (w.isNaN()) continue
+                classBuf[classOffsets[classIds[i]]++] = w
+            }
+            for (c in 0 until numClasses) {
+                val cnt = classCounts[c]
+                if (cnt > 1) Arrays.sort(classBuf, classStarts[c], classStarts[c] + cnt)
+            }
+            for (i in 0 until n) {
+                val w = rawBuf[i]
+                if (w.isNaN()) continue
+                val c = classIds[i]
+                val cCnt = classCounts[c]
+                result[i] = if (cCnt >= 2) {
+                    percentileInSortedRange(classBuf, classStarts[c], cCnt, w, lowerIsBetter)
+                } else {
+                    percentileInSortedRange(allSortedBuf, 0, validCount, w, lowerIsBetter)
+                }
             }
         }
         return result

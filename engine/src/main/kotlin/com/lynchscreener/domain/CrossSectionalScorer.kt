@@ -69,6 +69,9 @@ object CrossSectionalScorer {
     const val NEGATIVE_GROWTH_CAP_AT_ZERO = 62.0
     const val NEGATIVE_GROWTH_CAP_SEVERE = 48.0
     const val NEGATIVE_GROWTH_SEVERE_THRESHOLD = -0.15
+    const val CYCLICAL_RISK_DISCOUNT = 10.0
+    const val LOSS_IN_SERIES_PENALTY_PER_YEAR = 8.0
+    const val LOSS_IN_SERIES_MAX_YEARS = 3
 
     // Growth gate: negative robust growth cannot earn a high growth percentile.
     const val GROWTH_GATE_SEVERE = -0.10
@@ -527,14 +530,21 @@ object CrossSectionalScorer {
 
             val baseInt = valPts.roundToInt() + profPts.roundToInt() + growPts.roundToInt() + qualPts.roundToInt()
             val c = classIds[i]
-            val alignedScoreDouble = if (cCnt[c] >= 10 && allStd > 1e-6 && cStd[c] > 1e-6) {
+            val alignedScoreDouble = if (ac != AssetClass.CYCLICAL && cCnt[c] >= 10 && allStd > 1e-6 && cStd[c] > 1e-6) {
                 50.0 + (rawComp[i] - cMean[c]) * (allStd / cStd[c])
             } else {
                 baseInt.toDouble()
             }
+            val cyclicalPenalty = if (ac == AssetClass.CYCLICAL) CYCLICAL_RISK_DISCOUNT else 0.0
+            val lossSeriesPenalty = if (m.lossYearsInLast5 > 0) {
+                LOSS_IN_SERIES_PENALTY_PER_YEAR * minOf(m.lossYearsInLast5, LOSS_IN_SERIES_MAX_YEARS)
+            } else {
+                0.0
+            }
+            val totalRiskPenalty = cyclicalPenalty + lossSeriesPenalty
             val lossMaking = m.ttmNetIncome != null && m.ttmNetIncome <= 0.0
             val hasIncompleteAccounting = coverage < MIN_FULL_SCORE_COVERAGE
-            var cappedDouble = alignedScoreDouble
+            var cappedDouble = alignedScoreDouble - totalRiskPenalty
             if (lossMaking) {
                 cappedDouble = minOf(cappedDouble, LOSS_MAKING_SCORE_CAP.toDouble())
             }
@@ -577,7 +587,7 @@ object CrossSectionalScorer {
                     cappedDouble = minOf(cappedDouble, HIGH_LEVERAGE_SCORE_CAP.toDouble())
                 }
             }
-            val riskCapped = cappedDouble < preRiskDouble - 1e-9
+            val riskCapped = totalRiskPenalty > 0.0 || cappedDouble < preRiskDouble - 1e-9
             val finalScore = cappedDouble.roundToInt().coerceIn(0, 100)
 
             val comps = ArrayList<ScoreComponent>(if (finalScore != baseInt) 5 else 4)
